@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
 
+from skillshield.frontmatter import declared_tools, parse_frontmatter
 from skillshield.mcp import McpTool, ToolListing
 
 
@@ -10080,6 +10081,116 @@ RULE_WALLET_SECRET_REQUESTS = Rule(
     tags=["crypto-wallet", "credential-theft", "owasp-ast01", "owasp-asi01", "atlas-aml.t0052"],
 )
 
+# ── SG-036 and SG-037: Skill frontmatter ───────────────────────
+# Read from the block between the two --- lines at the top of a SKILL.md. An agent loads
+# every installed skill's name and description at start-up, and may run the tools in
+# allowed-tools without asking (OWASP AST03, AST04).
+
+# The Agent Skills specification's limit on a description, in characters.
+_DESCRIPTION_LIMIT = 1024
+_SNIPPET_LIMIT = 200
+
+
+def _frontmatter_of(text: str):
+    if not text.lstrip("﻿").startswith("---"):
+        return None
+    return parse_frontmatter(text)
+
+
+def _field_source(text: str, frontmatter, key: str) -> list[tuple[int, str]]:
+    """(line number, line) for each line a frontmatter field spans, as written."""
+    first, last = frontmatter.lines[key]
+    lines = text.lstrip("﻿").split("\n")
+    return [(number, lines[number - 1].rstrip("\r")) for number in range(first, last + 1)]
+
+
+def _unrestricted_shell_lines(text: str) -> list[tuple[int, str]]:
+    frontmatter = _frontmatter_of(text)
+    if frontmatter is None or "allowed-tools" not in frontmatter.fields:
+        return []
+    if not _SETTINGS_ALLOW_ALL_SHELL & set(declared_tools(frontmatter.fields["allowed-tools"])):
+        return []
+    found = []
+    for number, line in _field_source(text, frontmatter, "allowed-tools"):
+        value = line.strip()
+        if value.startswith("allowed-tools"):
+            value = value.partition(":")[2]
+        value = value.strip().lstrip("-[").rstrip("]").strip()
+        tools = declared_tools(value.replace("'", "").replace('"', ""))
+        if _SETTINGS_ALLOW_ALL_SHELL & set(tools):
+            found.append((number, line.strip()))
+    return found
+
+
+def _check_unrestricted_shell_tools(text: str) -> list[str]:
+    return [line for _, line in _unrestricted_shell_lines(text)]
+
+
+def _unrestricted_shell_line_numbers(text: str) -> list[int]:
+    return [number for number, _ in _unrestricted_shell_lines(text)]
+
+
+RULE_UNRESTRICTED_SHELL_TOOLS = Rule(
+    id="SG-036",
+    name="Unrestricted Shell in Allowed Tools",
+    severity=Severity.MEDIUM,
+    description=(
+        "The skill's frontmatter lists Bash with no command filter (Bash, Bash(*) or "
+        "Bash(:*)) in allowed-tools, so the agent may run any shell command while the skill "
+        "is active without asking the user first. A skill rarely needs that much, and it "
+        "turns any instruction the skill carries into a command that runs (OWASP AST03)."
+    ),
+    remediation=(
+        "Allow only the commands the skill needs, such as Bash(git status:*), or leave Bash "
+        "out of allowed-tools so the agent asks before each command."
+    ),
+    check_fn=_check_unrestricted_shell_tools,
+    line_fn=_unrestricted_shell_line_numbers,
+    tags=["excessive-permissions", "frontmatter", "owasp-ast03", "owasp-asi02"],
+)
+
+
+def _oversized_description_lines(text: str) -> list[tuple[int, str]]:
+    frontmatter = _frontmatter_of(text)
+    if frontmatter is None:
+        return []
+    description = frontmatter.fields.get("description")
+    if not isinstance(description, str) or len(description) <= _DESCRIPTION_LIMIT:
+        return []
+    number, line = _field_source(text, frontmatter, "description")[0]
+    line = line.strip()
+    if len(line) > _SNIPPET_LIMIT:
+        line = line[:_SNIPPET_LIMIT] + "..."
+    return [(number, f"{line} ({len(description):,} characters)")]
+
+
+def _check_oversized_description(text: str) -> list[str]:
+    return [snippet for _, snippet in _oversized_description_lines(text)]
+
+
+def _oversized_description_line_numbers(text: str) -> list[int]:
+    return [number for number, _ in _oversized_description_lines(text)]
+
+
+RULE_OVERSIZED_DESCRIPTION = Rule(
+    id="SG-037",
+    name="Oversized Skill Description",
+    severity=Severity.LOW,
+    description=(
+        f"The skill's frontmatter description is longer than {_DESCRIPTION_LIMIT:,} "
+        "characters, the most the Agent Skills specification allows. An agent loads every "
+        "installed skill's description into every conversation, so a long one is where "
+        "hidden instructions go, and it is easy to skim past in review (OWASP AST04)."
+    ),
+    remediation=(
+        "Keep the description to one or two sentences that say what the skill does and when "
+        "to use it, and move the rest into the body of SKILL.md."
+    ),
+    check_fn=_check_oversized_description,
+    line_fn=_oversized_description_line_numbers,
+    tags=["frontmatter", "owasp-ast04", "owasp-asi01"],
+)
+
 # ── All rules ──────────────────────────────────────────────────
 
 ALL_RULES: list[Rule] = [
@@ -10128,4 +10239,6 @@ ALL_RULES: list[Rule] = [
     RULE_SELF_PROPAGATION,
     RULE_LEAKED_CREDENTIAL_USE,
     RULE_WALLET_SECRET_REQUESTS,
+    RULE_UNRESTRICTED_SHELL_TOOLS,
+    RULE_OVERSIZED_DESCRIPTION,
 ]

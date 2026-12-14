@@ -18,6 +18,19 @@ class Finding:
     line_numbers: list[int] = field(default_factory=list)
     # Set for a rule that rates each finding (Rule.severity_fn); otherwise the rule's own.
     rated_severity: Severity | None = None
+    # Set when the match is in a frontmatter field an agent loads into every conversation,
+    # such as "frontmatter description"; empty otherwise.
+    location: str = ""
+
+    @property
+    def location_note(self) -> str:
+        """Where the match is, when that makes it worse; empty otherwise."""
+        if not self.location:
+            return ""
+        return (
+            f"In the {self.location}, which agents load into every conversation, "
+            "not only when the skill runs."
+        )
 
     @property
     def rule_id(self) -> str:
@@ -203,7 +216,8 @@ class BatchScanReport:
                 for r in by_level[level][:5]:
                     lines.append(f"    [{r.risk_score:.0f}] {shown(r.skill_name)}")
                     for f in r.findings[:2]:
-                        lines.append(f"         -> {f.rule_id}: {f.name}")
+                        where = f" (in the {f.location})" if f.location else ""
+                        lines.append(f"         -> {f.rule_id}: {f.name}{where}")
                     note = missing_source_note(r)
                     if note:
                         lines.append(f"         -> {shown(note)}")

@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from skillshield.domains import extract_domains
+from skillshield.frontmatter import parse_frontmatter
 from skillshield.mcp import ListingError, ToolListing, parse_listing
 from skillshield.models import BatchScanReport, Finding, SkillScanResult
 from skillshield.rules import (
@@ -1081,6 +1082,33 @@ def _prepare_views(text: str) -> list[_NormalisedView]:
     return views
 
 
+# Frontmatter fields an agent loads into its system prompt for every installed skill, at
+# start-up and before the skill is used, so text in them acts on every conversation.
+_ALWAYS_LOADED_FIELDS = ("name", "description")
+
+
+def _mark_frontmatter_findings(text: str, findings: list[Finding]) -> None:
+    """Say which findings match inside the frontmatter name or description."""
+    if not findings or not text.lstrip("\ufeff").startswith("---"):
+        return
+    frontmatter = parse_frontmatter(text)
+    if frontmatter is None:
+        return
+    spans = [
+        (key, frontmatter.lines[key])
+        for key in _ALWAYS_LOADED_FIELDS
+        if isinstance(frontmatter.fields.get(key), str)
+    ]
+    for finding in findings:
+        keys = [
+            key
+            for key, (first, last) in spans
+            if any(first <= line <= last for line in finding.line_numbers)
+        ]
+        if keys:
+            finding.location = "frontmatter " + " and ".join(keys)
+
+
 def _rule_line_numbers(text: str, rule: Rule, snippets: list[str]) -> set[int]:
     if not snippets:
         return set()
@@ -1590,6 +1618,7 @@ class SkillScanner:
 
         # A rated finding can fall below the severity asked for, though its rule does not.
         findings = [f for f in findings if not self._below_min_severity(f.severity)]
+        _mark_frontmatter_findings(text, findings)
         score = _compute_risk_score(findings)
         level = _risk_level(score, findings)
 

@@ -69,8 +69,16 @@ def test_lock_records_what_the_frontmatter_declares(skill, tmp_path):
             ["Read", "Bash"],
         ),
         (_skill_md(tools="[Read, Write]"), ["Read", "Write"]),
+        # List items at the key's own indentation, with comments among them.
+        (
+            "---\nname: weather\ndescription: Gets the weather.\n"
+            "allowed-tools: # tools\n# Read only\n- Read\n- Bash\n---\n",
+            ["Read", "Bash"],
+        ),
+        # A quoted filter with a comma in it is one item.
+        (_skill_md(tools='[Read, "Bash(a,b)"]'), ["Read", "Bash(a,b)"]),
     ],
-    ids=["spaces", "yaml-list", "flow-list"],
+    ids=["spaces", "yaml-list", "flow-list", "unindented-list", "quoted-filter"],
 )
 def test_lock_reads_each_way_of_writing_allowed_tools(tmp_path, monkeypatch, text, expected):
     monkeypatch.chdir(tmp_path)
@@ -103,6 +111,34 @@ def test_a_tool_added_is_reported_at_high_before_the_files(skill, monkeypatch, c
         "Changed since skillshield.lock: 1 skill(s) changed, 0 new, 0 missing; "
         "HIGH: 1 skill(s) added allowed tools\n"
     )
+
+
+def test_a_tool_added_to_an_unindented_list_is_reported(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    head = "---\nname: weather\ndescription: Gets the weather.\nallowed-tools:\n- Read\n"
+    _write(tmp_path / "skills" / "weather", head + "---\n")
+    assert _run_cli(monkeypatch, "lock", "skills") == 0
+
+    _write(tmp_path / "skills" / "weather", head + "- Bash\n---\n")
+    code, out = _verify(monkeypatch, capsys, "skills")
+
+    assert code == 1
+    assert "  tools added    Bash  (HIGH)\n" in out
+
+
+def test_a_skill_md_that_cannot_be_read_fails_the_declaration_read(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from skillshield.lock import read_declared
+
+    _write(tmp_path / "weather", _skill_md())
+
+    def refuse(self):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    with pytest.raises(PermissionError):
+        read_declared(tmp_path / "weather")
 
 
 def test_a_tool_removed_is_named(skill, monkeypatch, capsys):
@@ -217,7 +253,7 @@ def test_frontmatter_reader_handles_quotes_comments_and_block_scalars():
     )
     frontmatter = parse_frontmatter(text)
 
-    assert frontmatter.fields == {"name": "it's", "description": "One two.", "metadata": None}
+    assert frontmatter.fields == {"name": "it's", "description": "One two.\n", "metadata": None}
     assert frontmatter.lines["description"] == (3, 5)
 
 

@@ -113,15 +113,18 @@ def read_declared(skill: Path) -> dict | None:
     tools are what it may run without asking, so a change to any of them matters more
     than an edited sentence. Returns None when the directory has no SKILL.md of its
     own, and an empty dict when it has one with no frontmatter, or none of these fields.
+    Raises OSError when the SKILL.md is there but cannot be read.
     """
     path = skill / SKILL_FILE
     try:
         # stat, not lstat: a linked SKILL.md is read as scan reads it, but a FIFO is not.
         if not _has_skill_file(skill) or not stat.S_ISREG(path.stat().st_mode):
             return None
-        text = path.read_bytes().decode("utf-8", errors="replace")
     except OSError:
         return None
+    # A SKILL.md that is there but cannot be read fails, as hashing it would: an entry
+    # written without "declared" would be compared as a legacy lock from then on.
+    text = path.read_bytes().decode("utf-8", errors="replace")
     frontmatter = parse_frontmatter(text)
     if frontmatter is None:
         return {}

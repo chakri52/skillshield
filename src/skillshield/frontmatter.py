@@ -136,6 +136,7 @@ def _flow_list(value: str) -> list[str] | None:
     """
     parts: list[str] = []
     current: list[str] = []
+    has_content = False
     quote = ""
     index = 1
     while index < len(value):
@@ -151,14 +152,16 @@ def _flow_list(value: str) -> list[str] | None:
                     index += 1
                 else:
                     quote = ""
-        elif char in ("'", '"') and not "".join(current).strip():
+        elif char in ("'", '"') and not has_content:
             quote = char
             current.append(char)
+            has_content = True
         elif char == "#" and value[index - 1] in " \t":
             return None
         elif char in ",]":
             parts.append("".join(current))
             current = []
+            has_content = False
             if char == "]":
                 rest = value[index + 1 :].strip()
                 if rest and not rest.startswith("#"):
@@ -166,6 +169,7 @@ def _flow_list(value: str) -> list[str] | None:
                 break
         else:
             current.append(char)
+            has_content = has_content or not char.isspace()
         index += 1
     else:
         return None
@@ -251,7 +255,10 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
         values = [entry for entry in content if not _is_comment(entry)]
         value: str | list[str] | None
         if block:
-            width = min((_indent(entry) for entry in content), default=0)
+            flags = block.group("flags")
+            width = next((int(flag) for flag in flags if flag.isdigit()), None)
+            if width is None:
+                width = min((_indent(entry) for entry in content), default=0)
             texts = [entry[width:].rstrip() if entry.strip() else "" for entry in nested]
             if block.group("style") == "|":
                 value = "\n".join(texts)
@@ -266,10 +273,9 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
                 value = "\n".join(" ".join(p) for p in paragraphs if p)
             # Chomping: the text ends with one line break (clip), none (-) or every
             # trailing one (+).
-            chomping = block.group("flags")
-            if "+" in chomping:
+            if "+" in flags:
                 value += "\n" * (trailing + 1) if content else "\n" * trailing
-            elif "-" not in chomping and content:
+            elif "-" not in flags and content:
                 value += "\n"
         elif raw.startswith("["):
             value = _flow_list(raw)

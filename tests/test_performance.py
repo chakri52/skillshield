@@ -1,9 +1,10 @@
-"""Performance budget tests for all detection rules in ALL_RULES."""
+"""Performance budget tests for detection rules and frontmatter parsing."""
 
 import time
 
 import pytest
 
+from skillshield.frontmatter import parse_frontmatter
 from skillshield.mcp import McpTool, ToolListing
 from skillshield.rules import ALL_RULES
 
@@ -70,3 +71,14 @@ def test_sg002_long_run_of_trigger_words_stays_fast():
     rule.match(payload)
     elapsed = time.perf_counter() - start
     assert elapsed < BUDGET_SECONDS, elapsed
+
+
+def test_flow_list_with_many_apostrophes_stays_fast():
+    tool = "Read" + "'" * 40_000
+    payload = f"---\nallowed-tools: [{tool}]\n---\n"
+    start = time.perf_counter()
+    frontmatter = parse_frontmatter(payload)
+    elapsed = time.perf_counter() - start
+    assert elapsed < BUDGET_SECONDS, elapsed
+    assert frontmatter is not None
+    assert frontmatter.fields["allowed-tools"] == [tool]

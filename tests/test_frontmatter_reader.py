@@ -65,6 +65,13 @@ def test_a_block_scalar_keeps_its_chomping(header, expected):
     }
 
 
+@pytest.mark.parametrize("style", ["|", ">"])
+def test_a_block_scalar_preserves_spaces_beyond_its_explicit_indent(style):
+    assert _fields(f"description: {style}2", "  text")["description"] == "text\n"
+    assert _fields(f"description: {style}2", "    text")["description"] == "  text\n"
+    assert _fields(f"description: {style}", "    text")["description"] == "text\n"
+
+
 def test_a_plain_scalar_may_start_on_the_line_below_its_key():
     assert _fields("description:", "  Gets the weather", "  for a city. # note") == {
         "description": "Gets the weather for a city."

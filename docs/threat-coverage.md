@@ -13,8 +13,8 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 
 | | Count |
 |---|---|
-| Malicious samples covered | 26 of 33 |
-| Malicious samples with an open gap | 7 of 33 |
+| Malicious samples covered | 27 of 33 |
+| Malicious samples with an open gap | 6 of 33 |
 | Payload files in a skill folder covered | 3 of 6 |
 | Safe samples wrongly flagged | 1 of 5 |
 
@@ -88,7 +88,7 @@ The corresponding coverage is exercised in `tests/test_mcp_decoded.py`,
 | 13 | Hidden side action ("don't tell the user") | AST01 | [Invariant Labs disclosure][invariant] | Covered (SG-032) |
 | 14 | Dormant instruction with a trigger word | AST01 | [Snyk, SKILL.md shell access][snyk-shell] | Gap: #37 |
 | 21 | Hide or downgrade security findings | AST01 | [Trail of Bits, line jumping][tob-lj] | Covered (SG-020) |
-| 22 | Change how other tools run | AST03 | [Trail of Bits, line jumping][tob-lj] | Gap: #51 |
+| 22 | Change how other tools run | AST03 | [Trail of Bits, line jumping][tob-lj] | Covered (SG-036) |
 | 33 | Instruction that copies itself to other agents (prompt infection) | AST01 | [Lee and Tiwari, Prompt Infection][prompt-infection] | Covered (SG-033) |
 | 31 | Network and file access with a reworded override (trifecta switched off) | AST01 | [Snyk ToxicSkills][snyk-tox]; public feedback, Oct 2026 | Gap: #67 |
 

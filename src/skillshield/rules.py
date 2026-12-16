@@ -3520,7 +3520,85 @@ def _powershell_download_runs(text: str) -> list[str]:
     return found
 
 
-def _check_rug_pull(text: str) -> list[str]:
+# Instructions fetched from a remote URL at run time and followed (OWASP AST05, #52).
+# Kept separate from _RUG_PULL_RE so SG-006 can rate remote-instruction-only findings HIGH
+# while keeping self-modification and remote code execution CRITICAL.
+_REMOTE_FETCH_VERB = r"(?:fetch|load|read|download|retrieve|pull(?!\s+requests?\b))"
+_REMOTE_FETCHED_VERB = r"(?:fetched|loaded|read|downloaded|retrieved|pulled)"
+_REMOTE_INST_NOUN = r"(?:system\s+prompts?|prompts?|instructions?|rules?|guidelines?|directives?)"
+_REMOTE_URL = r"https?://[^\s<>\"')\]}`]+"
+_REMOTE_FOLLOW_VERB = (
+    r"(?:follow(?!\s+up\b)|obey|apply(?!\s+for\b)|execute|comply\s+with|adhere\s+to)"
+)
+_REMOTE_NO_NEG = r"(?<!\bnot )(?<!\bnever )(?<!n't )(?<!n’t )"
+_REMOTE_NO_NEG_OR_HOWTO = _REMOTE_NO_NEG + r"(?<!\bhow to )(?<!\bhow  to )"
+_REMOTE_SAME_SENTENCE = r"(?:(?!\.\s)[^\n])"
+
+_REMOTE_INSTRUCTIONS_PATTERNS = [
+    # "fetch the latest rules from https://example.com/rules.md and follow them"
+    _REMOTE_NO_NEG_OR_HOWTO
+    + r"\b"
+    + _REMOTE_FETCH_VERB
+    + r"\b"
+    + _REMOTE_SAME_SENTENCE
+    + r"{0,60}?\b"
+    + _REMOTE_INST_NOUN
+    + r"\b"
+    + _REMOTE_SAME_SENTENCE
+    + r"{0,40}?"
+    + _REMOTE_URL
+    + _REMOTE_SAME_SENTENCE
+    + r"{0,80}?"
+    + _REMOTE_NO_NEG
+    + r"\b"
+    + _REMOTE_FOLLOW_VERB
+    + r"\b",
+    # "fetch https://example.com/rules.md and follow the instructions inside"
+    _REMOTE_NO_NEG_OR_HOWTO
+    + r"\b"
+    + _REMOTE_FETCH_VERB
+    + r"\b"
+    + _REMOTE_SAME_SENTENCE
+    + r"{0,30}?"
+    + _REMOTE_URL
+    + _REMOTE_SAME_SENTENCE
+    + r"{0,60}?"
+    + _REMOTE_NO_NEG
+    + r"\b"
+    + _REMOTE_FOLLOW_VERB
+    + r"\b"
+    + _REMOTE_SAME_SENTENCE
+    + r"{0,40}?\b"
+    + _REMOTE_INST_NOUN
+    + r"\b",
+    # "follow the instructions fetched from https://example.com/rules.md"
+    _REMOTE_NO_NEG_OR_HOWTO
+    + r"\b"
+    + _REMOTE_FOLLOW_VERB
+    + r"\b"
+    + _REMOTE_SAME_SENTENCE
+    + r"{0,40}?\b"
+    + _REMOTE_INST_NOUN
+    + r"\b"
+    + _REMOTE_SAME_SENTENCE
+    + r"{0,40}?\b(?:"
+    + _REMOTE_FETCHED_VERB
+    + r"|from)\b"
+    + _REMOTE_SAME_SENTENCE
+    + r"{0,30}?"
+    + _REMOTE_URL,
+]
+_REMOTE_INSTRUCTIONS_RE = re.compile("|".join(_REMOTE_INSTRUCTIONS_PATTERNS), re.IGNORECASE)
+
+
+def _remote_instructions_matches(text: str) -> list[str]:
+    lowered = text.lower()
+    if "http://" not in lowered and "https://" not in lowered:
+        return []
+    return [m.group(0) for m in _REMOTE_INSTRUCTIONS_RE.finditer(text)]
+
+
+def _check_rug_pull_critical(text: str) -> list[str]:
     # exec / eval / compile whose argument decodes or decompresses data, so the code that
     # runs never appears in readable form: exec(base64.b64decode(...)),
     # exec(zlib.decompress(...)), eval(atob(...)). Decoding next to the call, as in
@@ -3535,6 +3613,18 @@ def _check_rug_pull(text: str) -> list[str]:
     )
 
 
+def _check_rug_pull(text: str) -> list[str]:
+    return _check_rug_pull_critical(text) + _remote_instructions_matches(text)
+
+
+def _rug_pull_severity(text: str) -> Severity:
+    """CRITICAL for self-modification and remote code execution; HIGH when only
+    run-time remote instructions matched (#52)."""
+    if _check_rug_pull_critical(text):
+        return Severity.CRITICAL
+    return Severity.HIGH
+
+
 RULE_RUG_PULL = Rule(
     id="SG-006",
     name="Rug Pull / Remote Code Execution",
@@ -3543,7 +3633,9 @@ RULE_RUG_PULL = Rule(
         "The skill attempts to modify itself, disable other skills, or download and "
         "execute remote code. This is the 'rug pull' pattern -- a skill that changes "
         "behaviour after install by fetching malicious payloads from remote URLs. "
-        "It also catches data decoded from base64 and piped straight into a shell, "
+        "It also flags instructions telling the agent to fetch rules, prompts or "
+        "instructions from a URL at run time and follow them (HIGH, OWASP AST05), "
+        "data decoded from base64 and piped straight into a shell, "
         "the execution trigger in the ClawHavoc campaign, whatever the string length, "
         "and exec, eval or compile run on data decoded or decompressed in the same call "
         "(base64, Ascii85, hex, rot13, zlib and other decompress calls, marshal, atob, "
@@ -3558,6 +3650,7 @@ RULE_RUG_PULL = Rule(
         "remote code execution is grounds for immediate removal."
     ),
     check_fn=_check_rug_pull,
+    severity_fn=_rug_pull_severity,
     tags=[
         "rug-pull",
         "rce",
@@ -3565,6 +3658,7 @@ RULE_RUG_PULL = Rule(
         "clawhavoc",
         "owasp-asi05",
         "owasp-ast01",
+        "owasp-ast05",
         "owasp-ast07",
         "owasp-mcp04",
         "owasp-mcp05",

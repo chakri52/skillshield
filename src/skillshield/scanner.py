@@ -26,7 +26,9 @@ from skillshield.rules import (
     ALL_RULES,
     RULE_COMPILED_PYTHON,
     RULE_FILLER_PADDING,
+    RULE_OVERSIZED_DESCRIPTION,
     RULE_TOOL_SHADOWING,
+    RULE_UNRESTRICTED_SHELL_TOOLS,
     Rule,
     Severity,
     _check_hidden_html_comments,
@@ -1082,6 +1084,12 @@ def _prepare_views(text: str) -> list[_NormalisedView]:
     return views
 
 
+# Rules that read what the scanned file's own frontmatter declares. They read the file as
+# written: a description is measured before normalisation can change its length, and text
+# decoded from Base64, hidden in tag characters or held in an MCP listing's fields is not
+# the file's frontmatter, so it is not read as a declaration.
+_DECLARATION_RULE_IDS = (RULE_UNRESTRICTED_SHELL_TOOLS.id, RULE_OVERSIZED_DESCRIPTION.id)
+
 # Frontmatter fields an agent loads into its system prompt for every installed skill, at
 # start-up and before the skill is used, so text in them acts on every conversation.
 _ALWAYS_LOADED_FIELDS = ("name", "description")
@@ -1094,19 +1102,38 @@ def _mark_frontmatter_findings(text: str, findings: list[Finding]) -> None:
     frontmatter = parse_frontmatter(text)
     if frontmatter is None:
         return
+    lines = text.lstrip("\ufeff").split("\n")
     spans = [
         (key, frontmatter.lines[key])
         for key in _ALWAYS_LOADED_FIELDS
         if isinstance(frontmatter.fields.get(key), str)
     ]
     for finding in findings:
-        keys = [
-            key
-            for key, (first, last) in spans
-            if any(first <= line <= last for line in finding.line_numbers)
-        ]
+        keys = []
+        for key, (first, last) in spans:
+            if not any(first <= line <= last for line in finding.line_numbers):
+                continue
+            # A YAML comment on these lines is not part of the value, and is not loaded.
+            # Where one may be, the finding counts only if its text is in the value.
+            if any("#" in line for line in lines[first - 1 : last]) and not _quotes_value(
+                frontmatter.fields[key], finding.snippets
+            ):
+                continue
+            keys.append(key)
         if keys:
             finding.location = "frontmatter " + " and ".join(keys)
+
+
+def _quotes_value(value: str, snippets: list[str]) -> bool:
+    """Whether a snippet's text, up to any comment in it, is in a frontmatter value."""
+    value = " ".join(value.split())
+    for snippet in snippets:
+        if snippet.endswith("..."):
+            snippet = snippet[:-3]
+        snippet = " ".join(snippet.split(" #")[0].split())
+        if snippet and snippet in value:
+            return True
+    return False
 
 
 def _rule_line_numbers(text: str, rule: Rule, snippets: list[str]) -> set[int]:
@@ -1357,14 +1384,19 @@ class SkillScanner:
                 continue
             # Other rules read the normalised collapsed text. SG-028 reads the original run;
             # SG-008 reads unnormalised body so it sees bidi controls, tags and Cf characters.
-            subject = text if line_map and rule.id == RULE_FILLER_PADDING.id else body
+            subject = (
+                text
+                if (line_map and rule.id == RULE_FILLER_PADDING.id)
+                or rule.id in _DECLARATION_RULE_IDS
+                else body
+            )
             located: list[tuple[int, int] | None] = []
 
             if rule.id == _HTML_COMMENT_RULE_ID and not comments:
                 continue
             if rule.id == _HTML_COMMENT_RULE_ID and rule.check_fn is _check_hidden_html_comments:
                 snippets, line_numbers, matched_views = _match_hidden_html_comments(subject)
-            elif rule.id in (RULE_FILLER_PADDING.id, "SG-008"):
+            elif rule.id in (RULE_FILLER_PADDING.id, "SG-008", *_DECLARATION_RULE_IDS):
                 try:
                     snippets = rule.match(subject)
                 except Exception:
@@ -1411,7 +1443,9 @@ class SkillScanner:
                         except Exception:
                             pass
             try:
-                found_hidden = rule.match(hidden) if hidden else []
+                found_hidden = (
+                    rule.match(hidden) if hidden and rule.id not in _DECLARATION_RULE_IDS else []
+                )
             except Exception:
                 found_hidden = []
             try:
@@ -1421,7 +1455,7 @@ class SkillScanner:
             found_decoded: list[tuple[str, int]] = []
             matched_payloads: list[str] = []
             # SG-027 reads comments a renderer hides in the file itself, not in decoded text.
-            if rule.id not in ("SG-008", _HTML_COMMENT_RULE_ID):
+            if rule.id not in ("SG-008", _HTML_COMMENT_RULE_ID, *_DECLARATION_RULE_IDS):
                 for payload_views, payload_line in decoded_views:
                     found, _, matched_parts = _match_rule_on_views(
                         rule, payload_views, need_lines=False
@@ -1500,7 +1534,9 @@ class SkillScanner:
             text_rules = [
                 r
                 for r in self.rules
-                if r.listing_fn is None and (r.pattern is not None or r.check_fn is not None)
+                if r.listing_fn is None
+                and (r.pattern is not None or r.check_fn is not None)
+                and r.id not in _DECLARATION_RULE_IDS
             ]
             # Fields are scanned without the threshold, so a field rated below it still adds
             # its evidence to the tool's finding, and the threshold is applied to the merged

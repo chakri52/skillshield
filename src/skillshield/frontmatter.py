@@ -11,8 +11,9 @@ some platforms, the tools it may use without asking::
 
 This is not a full YAML parser. It reads the top-level ``key: value`` lines that skills
 use: plain, single-quoted and double-quoted scalars, ``|`` and ``>`` block scalars, plain
-scalars continued on indented lines, and lists written ``[a, b]`` or as ``- item`` lines.
-A nested mapping is recorded as None. Anything it cannot read is left out rather than
+scalars continued on indented lines or started on the line below the key, and lists
+written ``[a, b]`` or as ``- item`` lines, indented or not. Comments are left out. A
+nested mapping is recorded as None. Anything it cannot read is left out rather than
 guessed at, and it takes time in proportion to the text.
 """
 
@@ -26,7 +27,7 @@ _CLOSINGS = ("---", "...")
 _KEY_LINE = re.compile(
     r"""(?P<key>[A-Za-z0-9_][A-Za-z0-9_.-]*|'[^'\r\n]*'|"[^"\\\r\n]*")[ \t]*:(?:[ \t]+(?P<value>.*)|[ \t]*)$"""
 )
-_BLOCK_SCALAR = re.compile(r"(?P<style>[|>])[-+0-9]*[ \t]*(?:#.*)?$")
+_BLOCK_SCALAR = re.compile(r"(?P<style>[|>])(?P<flags>[-+0-9]*)[ \t]*(?:#.*)?$")
 _ESCAPES = {
     "0": "\0",
     "a": "\a",
@@ -129,12 +130,47 @@ def _scalar(value: str) -> str | None:
 
 
 def _flow_list(value: str) -> list[str] | None:
-    """Items of a list written [a, b] on one line; None if the brackets do not close."""
-    body = _strip_comment(value)
-    if not body.endswith("]"):
+    """Items of a list written [a, b] on one line; None if the brackets do not close.
+
+    A comma or # inside a quoted item is part of the item, as in ["Bash(a, b)"].
+    """
+    parts: list[str] = []
+    current: list[str] = []
+    quote = ""
+    index = 1
+    while index < len(value):
+        char = value[index]
+        if quote:
+            current.append(char)
+            if quote == '"' and char == "\\" and index + 1 < len(value):
+                current.append(value[index + 1])
+                index += 1
+            elif char == quote:
+                if quote == "'" and value[index + 1 : index + 2] == "'":
+                    current.append("'")
+                    index += 1
+                else:
+                    quote = ""
+        elif char in ("'", '"') and not "".join(current).strip():
+            quote = char
+            current.append(char)
+        elif char == "#" and value[index - 1] in " \t":
+            return None
+        elif char in ",]":
+            parts.append("".join(current))
+            current = []
+            if char == "]":
+                rest = value[index + 1 :].strip()
+                if rest and not rest.startswith("#"):
+                    return None
+                break
+        else:
+            current.append(char)
+        index += 1
+    else:
         return None
     items = []
-    for part in body[1:-1].split(","):
+    for part in parts:
         part = part.strip()
         if not part:
             continue
@@ -143,6 +179,15 @@ def _flow_list(value: str) -> list[str] | None:
             return None
         items.append(item)
     return items
+
+
+def _is_comment(line: str) -> bool:
+    return line.lstrip().startswith("#")
+
+
+def _is_list_item(line: str) -> bool:
+    line = line.lstrip()
+    return line[:1] == "-" and line[1:2] in ("", " ", "\t")
 
 
 def _indent(line: str) -> int:
@@ -174,19 +219,37 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
         if key[:1] in ("'", '"'):
             key = key[1:-1]
         raw = (match.group("value") or "").strip()
+        if raw.startswith("#"):
+            raw = ""
+        block = _BLOCK_SCALAR.match(raw)
         start = index
-        # The lines indented under this key, which continue its value.
+        # The lines indented under this key, which continue its value. A list may also
+        # be written with its - items at the key's own indentation, and comments may sit
+        # between them; a block scalar takes only the indented lines.
         nested = []
         index += 1
-        while index < len(body) and (not body[index].strip() or _indent(body[index])):
+        while index < len(body) and (
+            not body[index].strip()
+            or _indent(body[index])
+            or (not raw and (_is_list_item(body[index]) or _is_comment(body[index])))
+        ):
             nested.append(body[index])
             index += 1
-        while nested and not nested[-1].strip():
+        # Blank lines and comments at the end belong to no value. Inside a block scalar or
+        # a quoted scalar a # line is text, so it stays.
+        quoted = raw[:1] in ("'", '"')
+        trailing = 0
+        while nested and (
+            not nested[-1].strip() or (not block and not quoted and _is_comment(nested[-1]))
+        ):
+            if not nested[-1].strip():
+                trailing += 1
             nested.pop()
             index -= 1
         content = [entry for entry in nested if entry.strip()]
+        # Lines that hold a value, without the comment lines among them.
+        values = [entry for entry in content if not _is_comment(entry)]
         value: str | list[str] | None
-        block = _BLOCK_SCALAR.match(raw)
         if block:
             width = min((_indent(entry) for entry in content), default=0)
             texts = [entry[width:].rstrip() if entry.strip() else "" for entry in nested]
@@ -201,23 +264,37 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
                     elif paragraphs[-1]:
                         paragraphs.append([])
                 value = "\n".join(" ".join(p) for p in paragraphs if p)
+            # Chomping: the text ends with one line break (clip), none (-) or every
+            # trailing one (+).
+            chomping = block.group("flags")
+            if "+" in chomping:
+                value += "\n" * (trailing + 1) if content else "\n" * trailing
+            elif "-" not in chomping and content:
+                value += "\n"
         elif raw.startswith("["):
             value = _flow_list(raw)
-        elif raw and raw[0] in ("'", '"'):
+        elif quoted:
             joined = " ".join([raw, *(entry.strip() for entry in content)])
             value = _unquote(joined)
         elif raw:
             value = " ".join(_strip_comment(part) for part in [raw, *(e.strip() for e in content)])
             value = value.strip()
-        elif content and all(
-            entry.lstrip().startswith("- ") or entry.strip() == "-" for entry in content
-        ):
-            items = [_scalar(entry.lstrip()[1:]) for entry in content]
+        elif not values:
+            value = ""
+        elif all(_is_list_item(entry) for entry in values):
+            items = [_scalar(entry.lstrip()[1:]) for entry in values]
             value = [item for item in items if item]
-        elif content:
+        elif values[0].lstrip()[:1] in ("'", '"'):
+            first = content.index(values[0])
+            value = _unquote(" ".join(entry.strip() for entry in content[first:]))
+        elif values[0].lstrip().startswith("["):
+            value = _flow_list(" ".join(entry.strip() for entry in values))
+        elif any(_KEY_LINE.match(entry.strip()) for entry in values):
             value = None
         else:
-            value = ""
+            # A plain scalar that starts on the line below its key.
+            parts = (_strip_comment(entry.strip()) for entry in values)
+            value = " ".join(part for part in parts if part)
         if value is not None or key not in result.fields:
             result.fields[key] = value
             # Line numbers count the opening --- as line 1.

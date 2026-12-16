@@ -1,0 +1,88 @@
+"""Tests for the frontmatter reader: the YAML forms skills write their fields in."""
+
+import pytest
+
+from skillshield.frontmatter import parse_frontmatter
+
+
+def _fields(*lines):
+    return parse_frontmatter("\n".join(["---", *lines, "---", ""])).fields
+
+
+def test_a_comma_inside_a_quoted_flow_item_stays_in_the_item():
+    assert _fields('allowed-tools: ["Bash(git status:*, git diff:*)", Bash]') == {
+        "allowed-tools": ["Bash(git status:*, git diff:*)", "Bash"]
+    }
+
+
+def test_a_hash_inside_a_quoted_flow_item_is_not_a_comment():
+    assert _fields("allowed-tools: [Read, 'Bash(echo #1)'] # tools") == {
+        "allowed-tools": ["Read", "Bash(echo #1)"]
+    }
+
+
+def test_an_unquoted_flow_list_still_splits_at_commas():
+    assert _fields("allowed-tools: [Read, Write]") == {"allowed-tools": ["Read", "Write"]}
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ("allowed-tools:", "- Read", "- Bash"),
+        ("allowed-tools:", "  - Read", "  - Bash"),
+        ("allowed-tools:", "  # Available tools", "  - Read", "  - Bash"),
+        ("allowed-tools: # tools", "  - Read", "  - Bash"),
+        ("allowed-tools:", "# Available tools", "- Read", "", "- Bash"),
+    ],
+)
+def test_a_block_list_is_read_at_any_indent_and_around_comments(lines):
+    assert _fields(*lines, "name: weather") == {
+        "allowed-tools": ["Read", "Bash"],
+        "name": "weather",
+    }
+
+
+def test_a_column_zero_list_ends_at_the_next_key():
+    frontmatter = parse_frontmatter("---\nallowed-tools:\n- Read\n# end\nname: weather\n---\n")
+
+    assert frontmatter.lines == {"allowed-tools": (2, 3), "name": (5, 5)}
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ("|", "one\ntwo\n"),
+        ("|-", "one\ntwo"),
+        ("|+", "one\ntwo\n\n"),
+        (">", "one two\n"),
+        (">-", "one two"),
+    ],
+)
+def test_a_block_scalar_keeps_its_chomping(header, expected):
+    assert _fields(f"description: {header}", "  one", "  two", "", "name: x") == {
+        "description": expected,
+        "name": "x",
+    }
+
+
+def test_a_plain_scalar_may_start_on_the_line_below_its_key():
+    assert _fields("description:", "  Gets the weather", "  for a city. # note") == {
+        "description": "Gets the weather for a city."
+    }
+
+
+def test_a_quoted_scalar_may_start_on_the_line_below_its_key():
+    assert _fields("description:", '  "Gets # the weather."') == {
+        "description": "Gets # the weather."
+    }
+
+
+def test_a_nested_mapping_is_still_none():
+    assert _fields("metadata:", "  version: 1") == {"metadata": None}
+
+
+def test_a_trailing_comment_is_not_part_of_a_plain_value():
+    frontmatter = parse_frontmatter("---\ndescription: Weather.\n  # a note\nname: x\n---\n")
+
+    assert frontmatter.fields["description"] == "Weather."
+    assert frontmatter.lines["description"] == (2, 2)

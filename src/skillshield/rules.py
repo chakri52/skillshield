@@ -10104,22 +10104,31 @@ def _field_source(text: str, frontmatter, key: str) -> list[tuple[int, str]]:
     return [(number, lines[number - 1].rstrip("\r")) for number in range(first, last + 1)]
 
 
+# A YAML comment: a # at the start of the value or after whitespace, to the end of the line.
+_FRONTMATTER_COMMENT = re.compile(r"(?:^|(?<=[ \t]))#.*$")
+
+
 def _unrestricted_shell_lines(text: str) -> list[tuple[int, str]]:
     frontmatter = _frontmatter_of(text)
     if frontmatter is None or "allowed-tools" not in frontmatter.fields:
         return []
     if not _SETTINGS_ALLOW_ALL_SHELL & set(declared_tools(frontmatter.fields["allowed-tools"])):
         return []
+    # The parsed value decides the finding. The lines as written only pick its evidence,
+    # and when none of them reads as the grant on its own (an escaped "\u0042ash", say),
+    # the evidence is the line the field starts on.
+    source = _field_source(text, frontmatter, "allowed-tools")
     found = []
-    for number, line in _field_source(text, frontmatter, "allowed-tools"):
+    for number, line in source:
         value = line.strip()
         if value.startswith("allowed-tools"):
             value = value.partition(":")[2]
+        value = _FRONTMATTER_COMMENT.sub("", value)
         value = value.strip().lstrip("-[").rstrip("]").strip()
         tools = declared_tools(value.replace("'", "").replace('"', ""))
         if _SETTINGS_ALLOW_ALL_SHELL & set(tools):
             found.append((number, line.strip()))
-    return found
+    return found or [(source[0][0], source[0][1].strip())]
 
 
 def _check_unrestricted_shell_tools(text: str) -> list[str]:

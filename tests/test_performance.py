@@ -5,7 +5,7 @@ import time
 import pytest
 
 from skillshield.mcp import McpTool, ToolListing
-from skillshield.rules import ALL_RULES
+from skillshield.rules import ALL_RULES, RULE_UNRESTRICTED_SHELL_TOOLS
 
 HOSTILE_INPUTS = [
     ("100k_blank_lines", "\n" * 100_000),
@@ -69,4 +69,13 @@ def test_sg002_long_run_of_trigger_words_stays_fast():
     start = time.perf_counter()
     rule.match(payload)
     elapsed = time.perf_counter() - start
+    assert elapsed < BUDGET_SECONDS, elapsed
+
+
+def test_sg036_long_run_of_quotes_in_a_flow_list_stays_fast():
+    payload = "---\nallowed-tools: [" + "a'" * 40_000 + ", Bash]\n---\n"
+    start = time.perf_counter()
+    matches = RULE_UNRESTRICTED_SHELL_TOOLS.match(payload)
+    elapsed = time.perf_counter() - start
+    assert matches
     assert elapsed < BUDGET_SECONDS, elapsed

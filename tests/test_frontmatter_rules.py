@@ -100,6 +100,14 @@ def test_sg037_flags_a_description_over_the_limit():
     assert finding.snippets[0].endswith("(1,079 characters)")
 
 
+def test_sg037_keeps_the_description_location_when_the_line_has_a_comment():
+    text = _skill(description="a" * 1025 + " # note")
+    finding = _finding(text, "SG-037")
+
+    assert finding.line_numbers == [3]
+    assert finding.location == "frontmatter description"
+
+
 def test_sg037_counts_a_folded_block_description():
     text = "---\nname: weather\ndescription: >\n" + "  Gets the weather.\n" * 70 + "---\n"
     assert "SG-037" in _ids(text)
@@ -118,6 +126,60 @@ def test_sg037_counts_a_description_that_starts_below_its_key():
 def test_sg037_near_miss_a_stripped_block_at_the_limit():
     text = "---\nname: weather\ndescription: |-\n  " + "x" * 1024 + "\n---\n"
     assert _ids(text) == []
+
+
+@pytest.mark.parametrize("prefix", ["", "\n  "], ids=["on-key-line", "below-key"])
+def test_sg037_escaped_line_break_keeps_the_description_at_the_limit(prefix):
+    description = prefix + '"' + "a" * 512 + "\\\n  " + "b" * 512 + '"'
+    text = _skill(description=description)
+
+    assert "SG-037" not in _ids(text)
+    assert parse_frontmatter(text).fields["description"] == "a" * 512 + "b" * 512
+
+
+@pytest.mark.parametrize("prefix", ["", "\n  "], ids=["on-key-line", "below-key"])
+def test_sg037_counts_a_nonbreaking_space_after_an_escaped_line_break(prefix):
+    description = prefix + '"' + "a" * 512 + "\\\n  \xa0" + "b" * 512 + '"'
+    text = _skill(description=description)
+
+    parsed = parse_frontmatter(text).fields["description"]
+    assert len(parsed) == 1025
+    assert parsed == "a" * 512 + "\xa0" + "b" * 512
+    assert "SG-037" in _ids(text)
+
+
+@pytest.mark.parametrize("prefix", ["", "\n  "], ids=["on-key-line", "below-key"])
+def test_sg037_counts_the_blank_line_after_an_escaped_line_break(prefix):
+    description = prefix + '"' + "a" * 512 + "\\\n\n  " + "b" * 512 + '"'
+    text = _skill(description=description)
+
+    parsed = parse_frontmatter(text).fields["description"]
+    assert len(parsed) == 1025
+    assert parsed == "a" * 512 + "\n" + "b" * 512
+    assert "SG-037" in _ids(text)
+
+
+@pytest.mark.parametrize(
+    ("before_break", "expected"),
+    [
+        ("a", "a b"),
+        ("a\\ c", "a c b"),
+        ("a\\ ", "a  b"),
+        ("a\\\t", "a\t b"),
+        ("a\\\\", "a\\ b"),
+    ],
+)
+def test_reader_preserves_spaces_in_folded_double_quoted_scalars(before_break, expected):
+    text = _skill(description=f'"{before_break}\n  b"')
+
+    assert parse_frontmatter(text).fields["description"] == expected
+
+
+@pytest.mark.parametrize("quote", ["'", '"'], ids=["single-quoted", "double-quoted"])
+def test_reader_preserves_multiple_blank_lines_in_folded_quoted_scalars(quote):
+    text = _skill(description=f"{quote}a\n\n  \n  b{quote}")
+
+    assert parse_frontmatter(text).fields["description"] == "a\n\nb"
 
 
 def test_sg037_near_miss_characters_that_normalisation_would_widen():

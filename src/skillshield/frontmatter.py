@@ -129,6 +129,32 @@ def _scalar(value: str) -> str | None:
     return _strip_comment(value)
 
 
+def _fold_quoted_scalar(lines: list[str]) -> str | None:
+    double_quoted = lines[0].lstrip(" \t").startswith('"')
+    parts = []
+    for line, next_line in zip(lines, lines[1:]):
+        line = line.lstrip(" \t")
+        if not line:
+            parts.append("\n")
+            continue
+        trimmed = line.rstrip(" \t")
+        # A blank line contributes its own break. The break leading into it folds away.
+        separator = " " if next_line.strip(" \t") else ""
+        if double_quoted:
+            backslashes = len(trimmed) - len(trimmed.rstrip("\\"))
+            if backslashes % 2:
+                if len(trimmed) == len(line):
+                    # The last backslash escapes the line break itself.
+                    trimmed = trimmed[:-1]
+                    separator = ""
+                elif line[len(trimmed)] in " \t":
+                    # An explicit escaped space or tab survives alongside the fold.
+                    trimmed += line[len(trimmed)]
+        parts.extend((trimmed, separator))
+    parts.append(lines[-1].strip(" \t"))
+    return _unquote("".join(parts))
+
+
 def _flow_list(value: str) -> list[str] | None:
     """Items of a list written [a, b] on one line; None if the brackets do not close.
 
@@ -136,6 +162,7 @@ def _flow_list(value: str) -> list[str] | None:
     """
     parts: list[str] = []
     current: list[str] = []
+    started = False
     quote = ""
     index = 1
     while index < len(value):
@@ -151,14 +178,16 @@ def _flow_list(value: str) -> list[str] | None:
                     index += 1
                 else:
                     quote = ""
-        elif char in ("'", '"') and not "".join(current).strip():
+        elif char in ("'", '"') and not started:
             quote = char
             current.append(char)
+            started = True
         elif char == "#" and value[index - 1] in " \t":
             return None
         elif char in ",]":
             parts.append("".join(current))
             current = []
+            started = False
             if char == "]":
                 rest = value[index + 1 :].strip()
                 if rest and not rest.startswith("#"):
@@ -166,6 +195,8 @@ def _flow_list(value: str) -> list[str] | None:
                 break
         else:
             current.append(char)
+            if not char.isspace():
+                started = True
         index += 1
     else:
         return None
@@ -218,7 +249,8 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
         key = match.group("key")
         if key[:1] in ("'", '"'):
             key = key[1:-1]
-        raw = (match.group("value") or "").strip()
+        raw_value = match.group("value") or ""
+        raw = raw_value.strip()
         if raw.startswith("#"):
             raw = ""
         block = _BLOCK_SCALAR.match(raw)
@@ -274,8 +306,7 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
         elif raw.startswith("["):
             value = _flow_list(raw)
         elif quoted:
-            joined = " ".join([raw, *(entry.strip() for entry in content)])
-            value = _unquote(joined)
+            value = _fold_quoted_scalar([raw_value, *nested])
         elif raw:
             value = " ".join(_strip_comment(part) for part in [raw, *(e.strip() for e in content)])
             value = value.strip()
@@ -285,8 +316,8 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
             items = [_scalar(entry.lstrip()[1:]) for entry in values]
             value = [item for item in items if item]
         elif values[0].lstrip()[:1] in ("'", '"'):
-            first = content.index(values[0])
-            value = _unquote(" ".join(entry.strip() for entry in content[first:]))
+            first = nested.index(values[0])
+            value = _fold_quoted_scalar(nested[first:])
         elif values[0].lstrip().startswith("["):
             value = _flow_list(" ".join(entry.strip() for entry in values))
         elif any(_KEY_LINE.match(entry.strip()) for entry in values):

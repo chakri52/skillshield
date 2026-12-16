@@ -1113,6 +1113,10 @@ def _mark_frontmatter_findings(text: str, findings: list[Finding]) -> None:
         for key, (first, last) in spans:
             if not any(first <= line <= last for line in finding.line_numbers):
                 continue
+            if key == "description" and finding.rule is RULE_OVERSIZED_DESCRIPTION:
+                # SG-037 measures the parsed value and generates its own evidence.
+                keys.append(key)
+                continue
             # A YAML comment on these lines is not part of the value, and is not loaded.
             # Where one may be, the finding counts only if its text is in the value.
             if any("#" in line for line in lines[first - 1 : last]) and not _quotes_value(

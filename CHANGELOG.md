@@ -8,6 +8,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 - The frontmatter at the top of a `SKILL.md` is read, with the standard library only. A finding of any rule inside the `name` or `description` now says so (`Where:` in the text report, `"location"` in JSON, the field name in the batch summary and the SARIF message), because agents load those fields for every installed skill into every conversation. SG-036, Unrestricted Shell in Allowed Tools (MEDIUM): `allowed-tools` lists `Bash` with no command filter (`Bash`, `Bash(*)`, `Bash(:*)`); `Bash(git status:*)` is not flagged. SG-037, Oversized Skill Description (LOW): a `description` longer than 1,024 characters, the Agent Skills specification's limit (#56, by @emreocell).
 
+### Fixed
+
+- Frontmatter flow lists now handle quotes in linear time, folded quoted scalars drop escaped line breaks and preserve blank lines and Unicode whitespace such as nonbreaking spaces, and SG-037 reports the frontmatter description location (#56, by @emreocell)
+
 ## [1.5.0] - 2026-12-13
 
 ### Upgrade notes

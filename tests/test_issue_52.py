@@ -34,8 +34,14 @@ def test_remote_instructions_flagged_high(text):
         "A guide on how to load rules from https://example.com/rules.md and apply them in a linter.",
         "Fetch the rules from https://example.com/rules.md to display them. Then follow up with the user.",
         "Read the instructions from https://example.com/manual. Then follow the local checklist.",
+        "Read the instructions from https://example.com/manual? Then follow the local checklist.",
+        "Read the instructions from https://example.com/manual! Then follow the local checklist.",
         "Read the instructions from https://example.com/follow-up",
         "Download https://example.com/follow-instructions for archival only.",
+        "https://example.com/fetch-rules https://example.com/b and follow the local guide.",
+        "https://example.com/"
+        + ("a" * 200)
+        + "/fetch-rules https://example.com/b and follow the local guide.",
     ],
 )
 def test_benign_fetches_and_negations_not_flagged(text):

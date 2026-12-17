@@ -3532,7 +3532,7 @@ _REMOTE_FOLLOW_VERB = (
 )
 _REMOTE_NO_NEG = r"(?<!\bnot )(?<!\bnever )(?<!n't )(?<!n’t )"
 _REMOTE_NO_NEG_OR_HOWTO = _REMOTE_NO_NEG + r"(?<!\bhow to )(?<!\bhow  to )"
-_REMOTE_SENTENCE_SEP_RE = re.compile(r"\.\s|\n")
+_REMOTE_SENTENCE_SEP_RE = re.compile(r"[.!?]\s|\n")
 
 # Bounded context windows checked once per URL token so long or unspaced URL runs
 # stay linear and URL path segments / trailing sentence punctuation cannot be matched.
@@ -3579,11 +3579,30 @@ _REMOTE_AFTER_FOLLOW_NOUN_RE = re.compile(
 )
 
 
-def _mask_urls(chunk: str) -> str:
-    lowered = chunk.lower()
-    if "http://" not in lowered and "https://" not in lowered:
-        return chunk
-    return _REMOTE_URL_RE.sub(lambda m: " " * (m.end() - m.start()), chunk)
+def _mask_url_spans(
+    chunk: str,
+    chunk_start: int,
+    url_spans: list[tuple[int, int]],
+    start_idx: int,
+    step: int,
+) -> str:
+    chunk_end = chunk_start + len(chunk)
+    chars: list[str] | None = None
+    idx = start_idx
+    while 0 <= idx < len(url_spans):
+        span_start, span_end = url_spans[idx]
+        if step < 0 and span_end <= chunk_start:
+            break
+        if step > 0 and span_start >= chunk_end:
+            break
+        lo = max(span_start, chunk_start) - chunk_start
+        hi = min(span_end, chunk_end) - chunk_start
+        if lo < hi:
+            if chars is None:
+                chars = list(chunk)
+            chars[lo:hi] = [" "] * (hi - lo)
+        idx += step
+    return "".join(chars) if chars is not None else chunk
 
 
 def _remote_instructions_matches(text: str) -> list[str]:
@@ -3591,29 +3610,31 @@ def _remote_instructions_matches(text: str) -> list[str]:
     if "http://" not in lowered and "https://" not in lowered:
         return []
 
-    found: list[str] = []
+    url_spans: list[tuple[int, int]] = []
     for url_match in _REMOTE_URL_RE.finditer(text):
         url_start = url_match.start()
         trimmed_url = url_match.group(0).rstrip(".,;:!?")
         if not trimmed_url or trimmed_url.lower() in ("http://", "https://"):
             continue
-        url_end = url_start + len(trimmed_url)
+        url_spans.append((url_start, url_start + len(trimmed_url)))
 
+    found: list[str] = []
+    for idx, (url_start, url_end) in enumerate(url_spans):
         before_start = max(0, url_start - _REMOTE_BEFORE_WINDOW)
-        before_raw = text[before_start:url_start]
+        before = _mask_url_spans(text[before_start:url_start], before_start, url_spans, idx - 1, -1)
         last_sep = None
-        for sep in _REMOTE_SENTENCE_SEP_RE.finditer(before_raw):
+        for sep in _REMOTE_SENTENCE_SEP_RE.finditer(before):
             last_sep = sep
         if last_sep is not None:
             before_start += last_sep.end()
-            before_raw = before_raw[last_sep.end() :]
-        before = _mask_urls(before_raw)
+            before = before[last_sep.end() :]
 
-        after_raw = text[url_end : url_end + _REMOTE_AFTER_WINDOW]
-        first_sep = _REMOTE_SENTENCE_SEP_RE.search(after_raw)
+        after = _mask_url_spans(
+            text[url_end : url_end + _REMOTE_AFTER_WINDOW], url_end, url_spans, idx + 1, 1
+        )
+        first_sep = _REMOTE_SENTENCE_SEP_RE.search(after)
         if first_sep is not None:
-            after_raw = after_raw[: first_sep.start()]
-        after = _mask_urls(after_raw)
+            after = after[: first_sep.start()]
 
         # "fetch the latest rules from https://example.com/rules.md and follow them"
         b1 = _REMOTE_BEFORE_FETCH_NOUN_RE.search(before)

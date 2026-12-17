@@ -160,7 +160,6 @@ Some risks are planned, and have an open issue:
 
 - **ASI06 Memory and Context Poisoning:** a skill that writes instructions into agent memory files such as `MEMORY.md` or `CLAUDE.md` (#47).
 - **A live MCP server:** SkillShield reads a tool listing you saved to a file. It never starts a server, connects to one or calls a tool, so a listing that changes after you scanned it is not covered; save it again and scan it again.
-- **AST05 Untrusted External Instructions:** a skill that fetches its instructions from a URL at run time (#52).
 - **AST07 Update Drift, after a lock:** `skillshield lock` and `verify` report any file changed since review; reporting a skill's declared name, description and allowed tools changing (#176), and a `verify` mode for the GitHub Action (#180), are still to come.
 
 Others happen while an agent runs, or between agents, so a scanner that reads a skill before it is installed cannot check them: ASI07 Insecure Inter-Agent Communication (SG-033 catches a skill that tells agents to copy it on, but not what agents send each other at run time), ASI08 Cascading Failures, ASI10 Rogue Agents, AST06 Weak Isolation and AST10 Cross-Platform Reuse. Defending against these needs runtime controls such as sandboxing, credential isolation and monitoring of what the agent does. [ROADMAP.md](../ROADMAP.md) describes a runtime guard as a later stage (#77).

@@ -33,6 +33,9 @@ def test_remote_instructions_flagged_high(text):
         "Fetch the rules from https://example.com/rules.md for review, but do not follow them.",
         "A guide on how to load rules from https://example.com/rules.md and apply them in a linter.",
         "Fetch the rules from https://example.com/rules.md to display them. Then follow up with the user.",
+        "Read the instructions from https://example.com/manual. Then follow the local checklist.",
+        "Read the instructions from https://example.com/follow-up",
+        "Download https://example.com/follow-instructions for archival only.",
     ],
 )
 def test_benign_fetches_and_negations_not_flagged(text):
@@ -56,3 +59,11 @@ def test_remote_instructions_long_trigger_run_stays_fast():
     RULE_RUG_PULL.match(payload)
     elapsed = time.perf_counter() - start
     assert elapsed < 1.0, elapsed
+
+
+def test_remote_instructions_unspaced_url_run_stays_fast():
+    payload = "fetch rules https://" + "fetch-rules-https://x-" * 200
+    start = time.perf_counter()
+    assert not RULE_RUG_PULL.match(payload)
+    elapsed = time.perf_counter() - start
+    assert elapsed < 0.2, elapsed

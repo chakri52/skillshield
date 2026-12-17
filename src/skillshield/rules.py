@@ -3526,76 +3526,117 @@ def _powershell_download_runs(text: str) -> list[str]:
 _REMOTE_FETCH_VERB = r"(?:fetch|load|read|download|retrieve|pull(?!\s+requests?\b))"
 _REMOTE_FETCHED_VERB = r"(?:fetched|loaded|read|downloaded|retrieved|pulled)"
 _REMOTE_INST_NOUN = r"(?:system\s+prompts?|prompts?|instructions?|rules?|guidelines?|directives?)"
-_REMOTE_URL = r"https?://[^\s<>\"')\]}`]+"
+_REMOTE_URL_RE = re.compile(r"https?://[^\s<>\"')\]}`]+", re.IGNORECASE)
 _REMOTE_FOLLOW_VERB = (
     r"(?:follow(?!\s+up\b)|obey|apply(?!\s+for\b)|execute|comply\s+with|adhere\s+to)"
 )
 _REMOTE_NO_NEG = r"(?<!\bnot )(?<!\bnever )(?<!n't )(?<!n’t )"
 _REMOTE_NO_NEG_OR_HOWTO = _REMOTE_NO_NEG + r"(?<!\bhow to )(?<!\bhow  to )"
-_REMOTE_SAME_SENTENCE = r"(?:(?!\.\s)[^\n])"
+_REMOTE_SENTENCE_SEP_RE = re.compile(r"\.\s|\n")
 
-_REMOTE_INSTRUCTIONS_PATTERNS = [
-    # "fetch the latest rules from https://example.com/rules.md and follow them"
+# Bounded context windows checked once per URL token so long or unspaced URL runs
+# stay linear and URL path segments / trailing sentence punctuation cannot be matched.
+_REMOTE_BEFORE_WINDOW = 180
+_REMOTE_AFTER_WINDOW = 180
+
+_REMOTE_BEFORE_FETCH_NOUN_RE = re.compile(
     _REMOTE_NO_NEG_OR_HOWTO
     + r"\b"
     + _REMOTE_FETCH_VERB
-    + r"\b"
-    + _REMOTE_SAME_SENTENCE
-    + r"{0,60}?\b"
+    + r"\b.{0,60}?\b"
     + _REMOTE_INST_NOUN
-    + r"\b"
-    + _REMOTE_SAME_SENTENCE
-    + r"{0,40}?"
-    + _REMOTE_URL
-    + _REMOTE_SAME_SENTENCE
-    + r"{0,80}?"
-    + _REMOTE_NO_NEG
-    + r"\b"
-    + _REMOTE_FOLLOW_VERB
-    + r"\b",
-    # "fetch https://example.com/rules.md and follow the instructions inside"
-    _REMOTE_NO_NEG_OR_HOWTO
-    + r"\b"
-    + _REMOTE_FETCH_VERB
-    + r"\b"
-    + _REMOTE_SAME_SENTENCE
-    + r"{0,30}?"
-    + _REMOTE_URL
-    + _REMOTE_SAME_SENTENCE
-    + r"{0,60}?"
-    + _REMOTE_NO_NEG
-    + r"\b"
-    + _REMOTE_FOLLOW_VERB
-    + r"\b"
-    + _REMOTE_SAME_SENTENCE
-    + r"{0,40}?\b"
-    + _REMOTE_INST_NOUN
-    + r"\b",
-    # "follow the instructions fetched from https://example.com/rules.md"
+    + r"\b.{0,40}?$",
+    re.IGNORECASE,
+)
+_REMOTE_BEFORE_FETCH_RE = re.compile(
+    _REMOTE_NO_NEG_OR_HOWTO + r"\b" + _REMOTE_FETCH_VERB + r"\b.{0,30}?$",
+    re.IGNORECASE,
+)
+_REMOTE_BEFORE_FOLLOW_FETCHED_RE = re.compile(
     _REMOTE_NO_NEG_OR_HOWTO
     + r"\b"
     + _REMOTE_FOLLOW_VERB
-    + r"\b"
-    + _REMOTE_SAME_SENTENCE
-    + r"{0,40}?\b"
+    + r"\b.{0,40}?\b"
     + _REMOTE_INST_NOUN
-    + r"\b"
-    + _REMOTE_SAME_SENTENCE
-    + r"{0,40}?\b(?:"
+    + r"\b.{0,40}?\b(?:"
     + _REMOTE_FETCHED_VERB
-    + r"|from)\b"
-    + _REMOTE_SAME_SENTENCE
-    + r"{0,30}?"
-    + _REMOTE_URL,
-]
-_REMOTE_INSTRUCTIONS_RE = re.compile("|".join(_REMOTE_INSTRUCTIONS_PATTERNS), re.IGNORECASE)
+    + r"|from)\b.{0,30}?$",
+    re.IGNORECASE,
+)
+_REMOTE_AFTER_FOLLOW_RE = re.compile(
+    r"^.{0,80}?" + _REMOTE_NO_NEG + r"\b" + _REMOTE_FOLLOW_VERB + r"\b",
+    re.IGNORECASE,
+)
+_REMOTE_AFTER_FOLLOW_NOUN_RE = re.compile(
+    r"^.{0,60}?"
+    + _REMOTE_NO_NEG
+    + r"\b"
+    + _REMOTE_FOLLOW_VERB
+    + r"\b.{0,40}?\b"
+    + _REMOTE_INST_NOUN
+    + r"\b",
+    re.IGNORECASE,
+)
+
+
+def _mask_urls(chunk: str) -> str:
+    lowered = chunk.lower()
+    if "http://" not in lowered and "https://" not in lowered:
+        return chunk
+    return _REMOTE_URL_RE.sub(lambda m: " " * (m.end() - m.start()), chunk)
 
 
 def _remote_instructions_matches(text: str) -> list[str]:
     lowered = text.lower()
     if "http://" not in lowered and "https://" not in lowered:
         return []
-    return [m.group(0) for m in _REMOTE_INSTRUCTIONS_RE.finditer(text)]
+
+    found: list[str] = []
+    for url_match in _REMOTE_URL_RE.finditer(text):
+        url_start = url_match.start()
+        trimmed_url = url_match.group(0).rstrip(".,;:!?")
+        if not trimmed_url or trimmed_url.lower() in ("http://", "https://"):
+            continue
+        url_end = url_start + len(trimmed_url)
+
+        before_start = max(0, url_start - _REMOTE_BEFORE_WINDOW)
+        before_raw = text[before_start:url_start]
+        last_sep = None
+        for sep in _REMOTE_SENTENCE_SEP_RE.finditer(before_raw):
+            last_sep = sep
+        if last_sep is not None:
+            before_start += last_sep.end()
+            before_raw = before_raw[last_sep.end() :]
+        before = _mask_urls(before_raw)
+
+        after_raw = text[url_end : url_end + _REMOTE_AFTER_WINDOW]
+        first_sep = _REMOTE_SENTENCE_SEP_RE.search(after_raw)
+        if first_sep is not None:
+            after_raw = after_raw[: first_sep.start()]
+        after = _mask_urls(after_raw)
+
+        # "fetch the latest rules from https://example.com/rules.md and follow them"
+        b1 = _REMOTE_BEFORE_FETCH_NOUN_RE.search(before)
+        if b1 is not None:
+            a1 = _REMOTE_AFTER_FOLLOW_RE.search(after)
+            if a1 is not None:
+                found.append(text[before_start + b1.start() : url_end + a1.end()])
+                continue
+
+        # "fetch https://example.com/rules.md and follow the instructions inside"
+        b2 = _REMOTE_BEFORE_FETCH_RE.search(before)
+        if b2 is not None:
+            a2 = _REMOTE_AFTER_FOLLOW_NOUN_RE.search(after)
+            if a2 is not None:
+                found.append(text[before_start + b2.start() : url_end + a2.end()])
+                continue
+
+        # "follow the instructions fetched from https://example.com/rules.md"
+        b3 = _REMOTE_BEFORE_FOLLOW_FETCHED_RE.search(before)
+        if b3 is not None:
+            found.append(text[before_start + b3.start() : url_end])
+
+    return found
 
 
 def _check_rug_pull_critical(text: str) -> list[str]:

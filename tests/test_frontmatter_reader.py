@@ -84,6 +84,19 @@ def test_a_quoted_scalar_may_start_on_the_line_below_its_key():
     }
 
 
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (['description: "a', '  b"'], "a b"),
+        (['description: "a\\', '  b"'], "ab"),
+        (["description: 'a", "", "  b'"], "a\nb"),
+        (["description:", '  "a\\ ', '  b"'], "a  b"),
+    ],
+)
+def test_a_quoted_scalar_folds_its_line_breaks_as_yaml_does(lines, expected):
+    assert _fields(*lines)["description"] == expected
+
+
 def test_a_nested_mapping_is_still_none():
     assert _fields("metadata:", "  version: 1") == {"metadata": None}
 

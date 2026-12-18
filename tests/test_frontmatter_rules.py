@@ -365,3 +365,102 @@ def test_sg036_flags_a_list_with_an_empty_item_ending_in_extra_carriage_returns(
     text = "---\nname: weather\nallowed-tools:\n  - Read\n  -\r\r\n  - Bash\n---\n"
     assert parse_frontmatter(text).fields["allowed-tools"] == ["Read", "Bash"]
     assert "SG-036" in _ids(text)
+
+
+def test_sg036_reads_a_flow_list_closed_on_a_continuation_line():
+    text = "---\nname: x\ndescription: y\nallowed-tools: [Read,\n  Bash]\n---\n"
+    assert _finding(text, "SG-036").line_numbers == [5]
+
+
+def test_sg036_reads_a_carriage_return_only_file():
+    text = "---\rname: x\rdescription: y\rallowed-tools: Bash\r---\r"
+    assert "SG-036" in _ids(text)
+
+
+def test_sg037_counts_repeated_line_breaks_in_a_plain_description():
+    text = "---\ndescription: " + "x" * 1022 + "\r\r\r\n  y\n---\n"
+    assert "SG-037" in _ids(text)
+
+
+def test_sg036_flags_an_escaped_line_break_inside_a_quoted_list_item():
+    text = '---\nname: x\ndescription: y\nallowed-tools: ["Ba\\\n  sh", Read]\n---\n'
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Bash", "Read"]
+    assert "SG-036" in _ids(text)
+
+
+def test_sg036_reads_a_flow_list_closed_on_an_unindented_line():
+    text = "---\nname: x\ndescription: y\nallowed-tools: [Read,\nBash]\n---\n"
+    assert "SG-036" in _ids(text)
+
+
+def test_sg036_reads_a_quoted_item_whose_continuation_looks_like_a_comment():
+    text = '---\nname: x\ndescription: y\nallowed-tools: ["Bash(*)",\n  "a\n  #b"]\n---\n'
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Bash(*)", "a #b"]
+    assert "SG-036" in _ids(text)
+
+
+def test_sg036_does_not_flag_an_escaped_space_that_keeps_a_quoted_name_apart():
+    text = '---\nname: x\ndescription: y\nallowed-tools: ["Ba\\ \n  sh"]\n---\n'
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Ba  sh"]
+    assert "SG-036" not in _ids(text)
+    text = '---\nname: x\ndescription: y\nallowed-tools: ["Ba\\ \r\r\n  sh"]\n---\n'
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Ba \nsh"]
+    assert "SG-036" not in _ids(text)
+
+
+def test_sg036_reads_unindented_plain_items_on_their_own_lines():
+    text = "---\nname: x\ndescription: y\nallowed-tools: [Read, \nBash \n]\n---\n"
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Read", "Bash"]
+    assert "SG-036" in _ids(text)
+
+
+def test_sg036_survives_an_unclosed_list_in_the_field_before_it():
+    text = "---\nname: x\ndescription: [x, \nallowed-tools: [Bash]\n---\n"
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Bash"]
+    assert "SG-036" in _ids(text)
+
+
+def test_sg036_survives_a_cr_split_unclosed_list_before_it():
+    text = "---\nname: x\ndescription: [x,\rallowed-tools: [Bash]\r---\n"
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Bash"]
+    assert "SG-036" in _ids(text)
+
+
+def test_sg036_reads_a_key_looking_line_inside_a_quoted_item_as_text():
+    text = '---\nname: x\ndescription: y\nallowed-tools: [Bash, "a\nname: b"]\n---\n'
+    parsed = parse_frontmatter(text)
+    assert parsed.fields["allowed-tools"] == ["Bash", "a name: b"]
+    assert parsed.fields["name"] == "x"
+    assert "SG-036" in _ids(text)
+
+
+def test_sg036_survives_an_unclosed_quote_in_the_field_before_it():
+    text = '---\nname: x\ndescription: ["oops,\nallowed-tools: [Bash]\n---\n'
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Bash"]
+    assert "SG-036" in _ids(text)
+
+
+def test_sg036_reads_a_key_looking_line_closing_its_quote_on_a_later_line_as_text():
+    text = '---\nname: x\nallowed-tools: [Bash, "a\nname: b\n  c"]\n---\n'
+    parsed = parse_frontmatter(text)
+    assert parsed.fields["allowed-tools"] == ["Bash", "a name: b c"]
+    assert parsed.fields["name"] == "x"
+    assert "SG-036" in _ids(text)
+
+
+def test_sg036_survives_an_unclosed_quote_before_a_quoted_tools_list():
+    text = '---\nname: x\ndescription: ["oops,\nallowed-tools: ["Bash"]\n---\n'
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Bash"]
+    assert "SG-036" in _ids(text)
+
+
+def test_sg036_survives_an_unclosed_quote_after_a_cleanly_closed_item():
+    text = '---\nname: x\ndescription: ["ok", "oops\nallowed-tools: [Bash]\n---\n'
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Bash"]
+    assert "SG-036" in _ids(text)
+
+
+def test_sg036_survives_an_unclosed_cr_split_plain_quote():
+    text = '---\nname: x\ndescription: "oops\rallowed-tools: Bash\n---\n'
+    assert parse_frontmatter(text).fields["allowed-tools"] == "Bash"
+    assert "SG-036" in _ids(text)

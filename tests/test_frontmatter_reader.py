@@ -280,3 +280,268 @@ def test_block_header_carriage_returns_leave_the_next_field_on_its_own_line():
     assert parsed.fields == {"description": "\nxy\n", "name": "x"}
     assert parsed.lines["description"] == (2, 3)
     assert parsed.lines["name"] == (4, 4)
+
+
+# The expected values below were checked against PyYAML's safe_load; the tests state them
+# outright so they do not depend on PyYAML being installed.
+
+
+def _wrap(body, break_="\n"):
+    return f"---{break_}{body}---{break_}"
+
+
+def test_a_flow_list_that_closes_on_a_continuation_line_is_read():
+    text = "---\nallowed-tools: [Bash,\n  Read]\nname: x\n---\n"
+    parsed = parse_frontmatter(text)
+    assert parsed.fields == {"allowed-tools": ["Bash", "Read"], "name": "x"}
+    assert parsed.lines["allowed-tools"] == (2, 3)
+    assert parsed.lines["name"] == (4, 4)
+
+
+def test_a_flow_list_over_several_lines_keeps_quotes_and_comments_straight():
+    text = "---\nallowed-tools: [Bash, # first\n  'Bash(a, b)', # c, d\n  \"R#x\"] # end\n---\n"
+    assert parse_frontmatter(text).fields == {"allowed-tools": ["Bash", "Bash(a, b)", "R#x"]}
+
+
+def test_a_flow_list_that_never_closes_stays_unread():
+    # Guard: the old code gave the same answer.
+    assert _fields("allowed-tools: [Bash,", "  Read", "name: x") == {
+        "allowed-tools": None,
+        "name": "x",
+    }
+
+
+def test_an_unclosed_flow_list_takes_comments_and_indented_lines_but_not_the_next_key():
+    text = "---\nallowed-tools: [Bash,\n# c\n  Read\nname: x\n---\n"
+    parsed = parse_frontmatter(text)
+    assert parsed.fields == {"allowed-tools": None, "name": "x"}
+    assert parsed.lines["allowed-tools"] == (2, 4)
+    assert parsed.lines["name"] == (5, 5)
+
+
+_BASH_READ = {"allowed-tools": ["Read", "Bash"], "name": "x"}
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("allowed-tools: [Read,\n  Bash\n]\nname: x\n", _BASH_READ),
+        ("allowed-tools: [Read,\n# comment\n  Bash]\nname: x\n", _BASH_READ),
+        ("allowed-tools: [Read,\n  # a\n# b\n  Bash\n  ]\nname: x\n", _BASH_READ),
+        # Guard: a plain CRLF list parses the same with or without the carriage-return changes.
+        ("allowed-tools: [Read,\r\n  Bash\r\n]\r\nname: x\r\n", _BASH_READ),
+        # A continuation line with no indentation that closes the list.
+        ("allowed-tools: [Read,\nBash]\nname: x\n", _BASH_READ),
+        ("allowed-tools: [Read,\nBash] # c\nname: x\n", _BASH_READ),
+        (
+            'allowed-tools: ["Ba\\\n   sh", Read]\nname: x\n',
+            {"allowed-tools": ["Bash", "Read"], "name": "x"},
+        ),
+        (
+            "allowed-tools: ['Ba\n   sh', Read]\nname: x\n",
+            {"allowed-tools": ["Ba sh", "Read"], "name": "x"},
+        ),
+        (
+            "allowed-tools: [\"a\\\n   b\\\n   c\", 'x\n\n y']\nname: x\n",
+            {"allowed-tools": ["abc", "x\ny"], "name": "x"},
+        ),
+        # A quoted item whose continuation line looks like a comment: it is text.
+        ('allowed-tools: [Bash, "a\n  #b"]\n', {"allowed-tools": ["Bash", "a #b"]}),
+        ('allowed-tools:\n  [Bash, "a\n  #b"]\n', {"allowed-tools": ["Bash", "a #b"]}),
+        (
+            'allowed-tools: [Bash, "a\n  # b ]"]\nname: x\n',
+            {"allowed-tools": ["Bash", "a # b ]"], "name": "x"},
+        ),
+        # Spaces and carriage returns at the end of a line inside quotes are not dropped.
+        ('allowed-tools: ["Ba\\ \n  sh"]\n', {"allowed-tools": ["Ba  sh"]}),
+        ('allowed-tools: ["Ba\\ \r\r\n  sh"]\n', {"allowed-tools": ["Ba \nsh"]}),
+    ],
+)
+def test_flow_lists_over_several_lines_read_as_yaml_does(body, expected):
+    assert parse_frontmatter(_wrap(body)).fields == expected
+
+
+def test_an_unindented_line_that_does_not_close_the_list_is_not_taken():
+    text = "---\nallowed-tools: [Read,\nname: x\n---\n"
+    parsed = parse_frontmatter(text)
+    assert parsed.fields == {"allowed-tools": None, "name": "x"}
+    assert parsed.lines["name"] == (3, 3)
+
+
+def test_an_unindented_line_closing_the_list_keeps_the_next_key_apart():
+    text = "---\nallowed-tools: [Read,\nBash]\nname: x\n---\n"
+    parsed = parse_frontmatter(text)
+    assert parsed.lines["allowed-tools"] == (2, 3)
+    assert parsed.lines["name"] == (4, 4)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            'description: "a\r  b"\rallowed-tools: Read\r',
+            {"description": "a b", "allowed-tools": "Read"},
+        ),
+        (
+            "description: 'a\r  b'\rallowed-tools: Read\r",
+            {"description": "a b", "allowed-tools": "Read"},
+        ),
+        ("allowed-tools: [Read,\r Bash]\rname: x\r", _BASH_READ),
+        ("allowed-tools: [Read,\rBash]\rname: x\r", _BASH_READ),
+        ('allowed-tools: ["a\r b"]\rname: x\r', {"allowed-tools": ["a b"], "name": "x"}),
+    ],
+)
+def test_a_carriage_return_only_scalar_ends_where_it_closes(body, expected):
+    assert parse_frontmatter(_wrap(body, "\r")).fields == expected
+
+
+def test_an_escaped_line_break_in_a_double_quoted_item_joins_the_lines():
+    text = "---\nallowed-tools: [\"Ba\\\n   sh\", 'Re\n   ad']\n---\n"
+    assert parse_frontmatter(text).fields == {"allowed-tools": ["Bash", "Re ad"]}
+
+
+def test_a_file_framed_with_carriage_returns_alone_is_read():
+    text = "---\rallowed-tools: Bash\rname: x\r---\r"
+    assert parse_frontmatter(text).fields == {"allowed-tools": "Bash", "name": "x"}
+
+
+def test_carriage_return_only_body_lines_keep_block_scalars_and_lists():
+    text = "---\rdescription: |\r  a\r  b\rtools: [Read, Write]\r---\r"
+    assert parse_frontmatter(text).fields == {
+        "description": "a\nb\n",
+        "tools": ["Read", "Write"],
+    }
+
+
+def test_carriage_return_only_framing_keeps_physical_line_spans():
+    text = "---\nname: x\ndescription: a\rb\nafter: y\n---\n"
+    parsed = parse_frontmatter(text)
+    assert parsed.fields["description"] == "a"
+    assert parsed.lines["after"] == (4, 4)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("---\ndescription: xxx\r\r\r\n  y\n---\n", "xxx\n\ny"),
+        ("---\ndescription: a\n\n\n  b\n  c\n---\n", "a\n\nb c"),
+        ("---\ndescription:\r\r\r\n  x\r\r\n  y\n---\n", "x\ny"),
+        ("---\ndescription: a\r\r\n  b # c\n---\n", "a\nb"),
+        # Guard: a plain CRLF line passes without the carriage-return changes too.
+        ("---\ndescription: a\r\n  b\n---\n", "a b"),
+    ],
+)
+def test_plain_scalar_line_breaks_fold_as_yaml_does(text, expected):
+    assert parse_frontmatter(text).fields == {"description": expected}
+
+
+def test_repeated_line_breaks_in_a_plain_description_are_kept():
+    text = "---\ndescription: " + "x" * 1022 + "\r\r\r\n  y\n---\n"
+    assert len(parse_frontmatter(text).fields["description"]) == 1025
+    text = "---\ndescription:\n  " + "x" * 1022 + "\r\r\r\n  y\n---\n"
+    assert len(parse_frontmatter(text).fields["description"]) == 1025
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # An unindented plain item on its own line, with the closing bracket after it.
+        (
+            "---\nallowed-tools: [Read, \nBash \n]\n---\n",
+            {"allowed-tools": ["Read", "Bash"]},
+        ),
+        (
+            "---\nallowed-tools: [Read,\nBash,\nGrep\n]\n---\n",
+            {"allowed-tools": ["Read", "Bash", "Grep"]},
+        ),
+        # A key line is never a continuation: the next field survives an unclosed list.
+        (
+            "---\ndescription: [x, \nallowed-tools: [Bash]\n---\n",
+            {"description": None, "allowed-tools": ["Bash"]},
+        ),
+        (
+            "---\ndescription: [x, \nname: y\n---\n",
+            {"description": None, "name": "y"},
+        ),
+        # Even a line that would close the list is a field, not a continuation.
+        (
+            "---\ndescription: [x,\nname: y]\nallowed-tools: Bash\n---\n",
+            {"description": None, "name": "y]", "allowed-tools": "Bash"},
+        ),
+    ],
+)
+def test_unindented_flow_items_are_read_but_a_key_line_is_never_one(text, expected):
+    assert parse_frontmatter(text).fields == expected
+
+
+def test_an_unclosed_list_keeps_the_next_field_and_the_spans():
+    parsed = parse_frontmatter("---\ndescription: [x, \nallowed-tools: [Bash]\n---\n")
+    assert parsed.lines["description"] == (2, 2)
+    assert parsed.lines["allowed-tools"] == (3, 3)
+
+
+def test_a_cr_split_key_line_ends_an_open_flow_list():
+    parsed = parse_frontmatter("---\ndescription: [x,\rallowed-tools: [Bash]\r---\n")
+    assert parsed.fields["description"] is None  # the list never closes, as with line feeds
+    assert parsed.fields["allowed-tools"] == ["Bash"]
+
+
+def test_a_cr_inside_a_quoted_flow_item_stays_in_the_list():
+    parsed = parse_frontmatter('---\ndescription: ["a\rb", c]\n---\n')
+    assert parsed.fields["description"] == ["a b", "c"]
+    parsed = parse_frontmatter("---\ndescription: ['a\rb\n---\n")
+    assert "description" in parsed.fields
+
+
+def test_a_key_looking_line_inside_a_quoted_flow_item_is_text():
+    parsed = parse_frontmatter('---\nallowed-tools: [Bash, "a\nname: b"]\n---\n')
+    assert parsed.fields == {"allowed-tools": ["Bash", "a name: b"]}
+
+
+def test_a_key_line_after_a_closed_quote_in_an_open_list_is_a_field():
+    parsed = parse_frontmatter('---\ndescription: ["a", \nname: b\n---\n')
+    assert parsed.fields["name"] == "b"
+
+
+def test_an_unclosed_quote_in_a_flow_list_does_not_swallow_the_next_field():
+    parsed = parse_frontmatter('---\ndescription: ["oops,\nallowed-tools: [Bash]\n---\n')
+    assert parsed.fields["allowed-tools"] == ["Bash"]
+    assert parsed.fields["description"] is None
+
+
+def test_a_key_looking_line_that_closes_its_quote_on_a_later_line_is_text():
+    parsed = parse_frontmatter('---\nallowed-tools: [Bash, "a\nname: b\n  c"]\n---\n')
+    assert parsed.fields == {"allowed-tools": ["Bash", "a name: b c"]}
+
+
+def test_a_quote_closing_into_plain_text_does_not_hide_the_next_field():
+    text = '---\ndescription: ["oops,\nallowed-tools: ["Bash"]\n---\n'
+    parsed = parse_frontmatter(text)
+    assert parsed.fields["allowed-tools"] == ["Bash"]
+    assert parsed.fields["description"] is None
+
+
+def test_a_key_looking_line_in_a_quoted_item_followed_by_a_comma_is_text():
+    parsed = parse_frontmatter('---\nallowed-tools: [Bash, "a\nname: b", "c"]\n---\n')
+    assert parsed.fields == {"allowed-tools": ["Bash", "a name: b", "c"]}
+
+
+def test_a_clean_close_on_an_earlier_item_does_not_vouch_for_a_later_unclosed_quote():
+    text = '---\ndescription: ["ok", "oops\nallowed-tools: [Bash]\n---\n'
+    fields = parse_frontmatter(text).fields
+    assert fields["description"] is None
+    assert fields["allowed-tools"] == ["Bash"]
+
+
+def test_an_unclosed_cr_split_quote_does_not_swallow_the_next_field():
+    fields = parse_frontmatter('---\ndescription: "oops\rallowed-tools: Bash\n---\n').fields
+    assert fields["description"] is None
+    assert fields["allowed-tools"] == "Bash"
+
+
+def test_a_cr_split_quote_that_closes_on_the_same_physical_line_stays_one_value():
+    fields = parse_frontmatter('---\ndescription: "a\r  b"\rallowed-tools: Bash\n---\n').fields
+    assert fields["description"] == "a b"
+    assert fields["allowed-tools"] == "Bash"
+    fields = parse_frontmatter('---\ndescription: "a\rb"\nallowed-tools: Bash\n---\n').fields
+    assert fields["description"] == "a b"

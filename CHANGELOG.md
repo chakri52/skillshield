@@ -14,6 +14,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - Frontmatter block scalars now preserve trailing spaces and fold exactly as YAML does, including blank lines and more-indented lines, so SG-037 measures the declared description length at the 1,024 boundary (#56, by @emreocell)
 - Frontmatter field line spans stay in physical lines when a block scalar contains lone carriage returns, so SG-037 and SG-036 findings are no longer lost and a span no longer includes the next field (#56, by @emreocell)
 - Frontmatter reading drops only the one carriage return of a CRLF line ending, so repeated trailing carriage returns in a block scalar stay line breaks and SG-037 measures the description at the 1,024 boundary for direct text input (#56, by @emreocell)
+- Frontmatter flow lists that continue on indented or unindented lines are read instead of dropped, so SG-036 sees `allowed-tools: [Bash,\n  Read]`; an unclosed list no longer swallows the next field; a flow list may have comment lines inside, a double-quoted item may end a line with a backslash, and a quoted item keeps a continuation line that starts with # and the spaces or carriage returns at a line end; a file framed with lone carriage returns is read; and a plain description keeps repeated line breaks as YAML folds them, so SG-037 measures it at the 1,024 boundary; an unclosed quote no longer swallows a following `allowed-tools: ["Bash"]` field (#56, by @emreocell)
 
 ## [1.5.0] - 2026-12-13
 

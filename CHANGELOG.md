@@ -12,6 +12,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 - Frontmatter flow lists now handle quotes in linear time, folded quoted scalars drop escaped line breaks and preserve blank lines and Unicode whitespace such as nonbreaking spaces, and SG-037 reports the frontmatter description location (#56, by @emreocell)
 - Frontmatter block scalars now preserve trailing spaces and fold exactly as YAML does, including blank lines and more-indented lines, so SG-037 measures the declared description length at the 1,024 boundary (#56, by @emreocell)
+- Frontmatter field line spans stay in physical lines when a block scalar contains lone carriage returns, so SG-037 and SG-036 findings are no longer lost and a span no longer includes the next field (#56, by @emreocell)
 
 ## [1.5.0] - 2026-12-13
 

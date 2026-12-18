@@ -404,7 +404,9 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
         if value is not None or key not in result.fields:
             result.fields[key] = value
             # Line numbers count the opening --- as line 1.
-            result.lines[key] = (start + 2, start + 2 + len(nested))
+            # A block scalar counts physical lines, not the logical lines split on a lone CR.
+            height = (origins[-1] + 1 if origins else 0) if block else len(nested)
+            result.lines[key] = (start + 2, start + 2 + height)
     return result
 
 

@@ -192,3 +192,14 @@ def test_a_lone_carriage_return_inside_a_literal_block_scalar_is_a_line_break():
         "name": "x",
     }
     assert _fields("description: |", "  a\r  b", "name: x")["description"] == "a\nb\n"
+
+
+def test_block_scalar_spans_stay_in_physical_lines_with_lone_carriage_returns():
+    text = "---\ndescription: |-\n  " + "x" * 1025 + "\r" * 4 + "  y\n---\n"
+    assert parse_frontmatter(text).lines["description"] == (2, 3)
+
+
+def test_block_scalar_span_with_a_lone_carriage_return_excludes_the_next_field():
+    parsed = parse_frontmatter("---\ndescription: |-\n  a\r  b\nname: x\n---\n")
+    assert parsed.lines["description"] == (2, 3)
+    assert parsed.lines["name"] == (4, 4)

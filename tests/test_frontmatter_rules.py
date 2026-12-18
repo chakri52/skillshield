@@ -326,3 +326,17 @@ def test_reader_counts_only_yaml_line_breaks():
     # A form feed is a line break to str.splitlines(), but not to YAML.
     text = "---\nname: a\fb\ndescription: x\n---\n"
     assert parse_frontmatter(text).lines["description"] == (3, 3)
+
+
+def test_sg037_survives_lone_carriage_returns_inside_the_description_block():
+    text = "---\ndescription: |-\n  " + "x" * 1025 + "\r" * 4 + "  y\n---\n"
+
+    assert "SG-037" in _ids(text)
+    assert _finding(text, "SG-037").snippets
+
+
+def test_sg036_survives_lone_carriage_returns_inside_the_allowed_tools_block():
+    text = "---\nname: weather\nallowed-tools: |-\n  Read\r\r\r\r  Bash\n---"
+
+    assert parse_frontmatter(text).lines["allowed-tools"] == (3, 4)
+    assert "SG-036" in _ids(text)

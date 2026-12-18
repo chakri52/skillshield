@@ -155,6 +155,29 @@ def _fold_quoted_scalar(lines: list[str]) -> str | None:
     return _unquote("".join(parts))
 
 
+def _closing_line(lines: list[str], first: int) -> int | None:
+    """Index of the line holding the closing quote of the scalar opening on lines[first].
+
+    One pass over the characters; None if the quote never closes.
+    """
+    quote = lines[first].lstrip(" \t")[0]
+    for number in range(first, len(lines)):
+        text = lines[number].lstrip(" \t")
+        position = 1 if number == first else 0
+        while position < len(text):
+            char = text[position]
+            if quote == '"' and char == "\\":
+                position += 2
+                continue
+            if char == quote:
+                if quote == "'" and text[position + 1 : position + 2] == "'":
+                    position += 2
+                    continue
+                return number
+            position += 1
+    return None
+
+
 def _flow_list(value: str) -> list[str] | None:
     """Items of a list written [a, b] on one line; None if the brackets do not close.
 
@@ -269,7 +292,9 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
             index += 1
         # Blank lines and comments at the end belong to no value. Inside a block scalar or
         # a quoted scalar a # line is text, so it stays.
-        quoted = raw[:1] in ("'", '"')
+        # A quoted scalar may also start on the first value line below its key.
+        opening = raw or next((e.strip() for e in nested if e.strip() and not _is_comment(e)), "")
+        quoted = opening[:1] in ("'", '"')
         trailing = 0
         while nested and (
             not nested[-1].strip() or (not block and not quoted and _is_comment(nested[-1]))
@@ -278,6 +303,19 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
                 trailing += 1
             nested.pop()
             index -= 1
+        if quoted and not raw:
+            # A comment after the closing quote is not part of the scalar.
+            first = next(i for i, e in enumerate(nested) if e.strip() and not _is_comment(e))
+            close = _closing_line(nested, first)
+            while (
+                close is not None
+                and len(nested) > close + 1
+                and (_is_comment(nested[-1]) or not nested[-1].strip())
+            ):
+                if not nested[-1].strip():
+                    trailing += 1
+                nested.pop()
+                index -= 1
         content = [entry for entry in nested if entry.strip()]
         # Lines that hold a value, without the comment lines among them.
         values = [entry for entry in content if not _is_comment(entry)]
@@ -307,7 +345,7 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
                 value += "\n"
         elif raw.startswith("["):
             value = _flow_list(raw)
-        elif quoted:
+        elif quoted and raw:
             value = _fold_quoted_scalar([raw_value, *nested])
         elif raw:
             value = " ".join(_strip_comment(part) for part in [raw, *(e.strip() for e in content)])

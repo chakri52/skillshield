@@ -8,6 +8,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 - `skillshield lock` records what each skill's `SKILL.md` frontmatter declares, its `name`, `description` and `allowed-tools`, under `"declared"`, and `skillshield verify` reports a tool added (HIGH, counted in the summary), a tool removed, and a changed name or description with the old and new text, before the file changes. The frontmatter is read with the standard library only. A skill with no frontmatter is recorded as `"declared": {}` and still locks and verifies, and a lock written before this change is compared by its files only (#176, by @emreocell).
 
+### Fixed
+
+- A quoted frontmatter scalar that starts on the line below its key now keeps continuation lines that begin with `#`, so the declared `description` is read instead of dropped (#176, by @emreocell).
+
 ## [1.5.0] - 2026-12-13
 
 ### Upgrade notes

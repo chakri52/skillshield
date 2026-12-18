@@ -97,6 +97,53 @@ def test_a_quoted_scalar_folds_its_line_breaks_as_yaml_does(lines, expected):
     assert _fields(*lines)["description"] == expected
 
 
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ("description:", '  "Weather', '  # note"', "name: x"),
+        ("description:", "  'Weather", "  # note'", "name: x"),
+        ("description:", "", '  "Weather', '  # note"', "name: x"),
+        ("description:", "  # first", '  "Weather', '  # note"', "name: x"),
+        ('description: "Weather', '  # note"', "name: x"),
+        ("description:", '  "Weather # note"', "name: x"),
+    ],
+)
+def test_a_hash_line_inside_a_quoted_scalar_is_text_even_below_the_key(lines):
+    assert _fields(*lines) == {"description": "Weather # note", "name": "x"}
+
+
+def test_a_comment_after_a_quoted_scalar_below_its_key_is_not_part_of_it():
+    fm = parse_frontmatter('---\ndescription:\n  "Weather"\n  # real comment\nname: x\n---\n')
+    assert fm.fields == {"description": "Weather", "name": "x"}
+    assert fm.lines["description"] == (2, 3)
+
+
+def test_a_hash_continuation_that_closes_the_quote_is_text_but_a_later_comment_is_not():
+    fm = parse_frontmatter(
+        '---\ndescription:\n  "Weather\n  # note"\n  # real comment\nname: x\n---\n'
+    )
+    assert fm.fields == {"description": "Weather # note", "name": "x"}
+    assert fm.lines["description"] == (2, 4)
+
+
+def test_many_trailing_comments_after_a_quoted_scalar_below_its_key():
+    comments = "  # note\n" * 2000
+    fm = parse_frontmatter(f'---\ndescription:\n  "Weather"\n{comments}name: x\n---\n')
+    assert fm.fields == {"description": "Weather", "name": "x"}
+    assert fm.lines["description"] == (2, 3)
+
+
+def test_read_declared_keeps_a_description_with_a_hash_continuation(tmp_path):
+    from skillshield.lock import read_declared
+
+    skill = tmp_path / "weather"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        '---\nname: x\ndescription:\n  "Weather\n  # note"\n---\n', encoding="utf-8"
+    )
+    assert read_declared(skill)["description"] == "Weather # note"
+
+
 def test_a_nested_mapping_is_still_none():
     assert _fields("metadata:", "  version: 1") == {"metadata": None}
 

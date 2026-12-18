@@ -118,6 +118,13 @@ def test_sg037_counts_the_line_break_a_literal_block_keeps():
     assert _finding(text, "SG-037").snippets == ["description: | (1,025 characters)"]
 
 
+def test_sg037_counts_spaces_beyond_an_explicit_block_indent():
+    # |2 keeps the two extra spaces of each line, so 1,022 characters become 1,025.
+    text = "---\nname: weather\ndescription: |2-\n    " + "x" * 1023 + "\n---\n"
+    assert parse_frontmatter(text).fields["description"] == "  " + "x" * 1023
+    assert "SG-037" in _ids(text)
+
+
 def test_sg037_counts_a_description_that_starts_below_its_key():
     text = "---\nname: weather\ndescription:\n  " + "x" * 1025 + "\n---\n"
     assert "SG-037" in _ids(text)

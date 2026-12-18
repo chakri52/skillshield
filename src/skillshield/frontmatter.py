@@ -130,6 +130,8 @@ def _scalar(value: str) -> str | None:
 
 
 def _fold_quoted_scalar(lines: list[str]) -> str | None:
+    # A CR, alone or left at the end of a line, is a line break in YAML like a line feed.
+    lines = [part for line in lines for part in line.split("\r")]
     double_quoted = lines[0].lstrip(" \t").startswith('"')
     parts = []
     for line, next_line in zip(lines, lines[1:]):
@@ -222,7 +224,8 @@ def _is_space_comment(line: str) -> bool:
 
 
 def _is_list_item(line: str) -> bool:
-    line = line.lstrip()
+    # CRs at the end are line breaks, not part of the item.
+    line = line.lstrip().rstrip("\r")
     return line[:1] == "-" and line[1:2] in ("", " ", "\t")
 
 
@@ -259,9 +262,12 @@ def _fold_block(texts: list[str]) -> str:
 
 def parse_frontmatter(text: str) -> Frontmatter | None:
     """The frontmatter at the very top of text, or None if there is none or it never closes."""
-    # Split on line feeds only (a CR before one is dropped), as YAML does; str.splitlines()
-    # would also break at a form feed or a Unicode line separator.
-    lines = [line.rstrip("\r") for line in text.lstrip("\ufeff").split("\n")]
+    # Split on line feeds only, as YAML does; str.splitlines() would also break at a form
+    # feed or a Unicode line separator. Only the one CR of a CRLF pair is dropped: any
+    # more CRs before the line feed are line breaks of their own, which block scalars keep.
+    lines = [
+        line[:-1] if line.endswith("\r") else line for line in text.lstrip("\ufeff").split("\n")
+    ]
     if not lines or lines[0].rstrip() != _OPENING:
         return None
     for closing, line in enumerate(lines[1:], start=1):
@@ -274,7 +280,9 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
     index = 0
     while index < len(body):
         line = body[index]
-        match = _KEY_LINE.match(line)
+        # CRs left on the line are line breaks of their own, not part of the key or value.
+        header_breaks = len(line) - len(line.rstrip("\r"))
+        match = _KEY_LINE.match(line.rstrip("\r"))
         if not match or _indent(line):
             index += 1
             continue
@@ -307,7 +315,9 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
         if block:
             # A lone carriage return is a line break in YAML, so split on it here, keeping
             # track of the physical line each logical line came from.
-            logical: list[str] = []
+            # Extra CRs after the header are blank lines leading the block.
+            logical: list[str] = [""] * header_breaks
+            origins = [-1] * header_breaks
             for number, entry in enumerate(nested):
                 parts = entry.split("\r")
                 logical.extend(parts)
@@ -381,7 +391,7 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
         elif raw.startswith("["):
             value = _flow_list(raw)
         elif quoted:
-            value = _fold_quoted_scalar([raw_value, *nested])
+            value = _fold_quoted_scalar([raw_value + "\r" * header_breaks, *nested])
         elif raw:
             value = " ".join(_strip_comment(part) for part in [raw, *(e.strip() for e in content)])
             value = value.strip()

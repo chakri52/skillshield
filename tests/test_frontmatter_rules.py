@@ -131,6 +131,13 @@ def test_sg037_counts_a_line_of_spaces_past_an_explicit_indent():
     assert _finding(text, "SG-037").snippets == ["description: |2 (1,025 characters)"]
 
 
+def test_sg037_counts_repeated_trailing_carriage_returns_in_direct_text():
+    # YAML reads CR CR LF as two line breaks, so this value is 1,025 characters.
+    text = "---\ndescription: |\n  " + "x" * 1021 + "\r\r\n  y\n---\n"
+    assert len(parse_frontmatter(text).fields["description"]) == 1025
+    assert _finding(text, "SG-037").snippets == ["description: | (1,025 characters)"]
+
+
 def test_sg037_ignores_a_block_of_only_spaces():
     text = "---\nname: weather\ndescription: |\n" + " " * 1025 + "\n---\n"
     assert "SG-037" not in _ids(text)
@@ -339,4 +346,22 @@ def test_sg036_survives_lone_carriage_returns_inside_the_allowed_tools_block():
     text = "---\nname: weather\nallowed-tools: |-\n  Read\r\r\r\r  Bash\n---"
 
     assert parse_frontmatter(text).lines["allowed-tools"] == (3, 4)
+    assert "SG-036" in _ids(text)
+
+
+def test_sg036_flags_a_list_whose_key_line_has_extra_carriage_returns():
+    text = "---\nname: weather\ndescription: Gets it.\nallowed-tools:\r\r\n  - Bash\n---\n"
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Bash"]
+    assert "SG-036" in _ids(text)
+
+
+def test_sg037_counts_extra_carriage_returns_after_a_block_header():
+    text = "---\ndescription: |\r\r\n  " + "x" * 1023 + "\n---\n"
+    assert len(parse_frontmatter(text).fields["description"]) == 1025
+    assert _finding(text, "SG-037").snippets == ["description: | (1,025 characters)"]
+
+
+def test_sg036_flags_a_list_with_an_empty_item_ending_in_extra_carriage_returns():
+    text = "---\nname: weather\nallowed-tools:\n  - Read\n  -\r\r\n  - Bash\n---\n"
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Read", "Bash"]
     assert "SG-036" in _ids(text)

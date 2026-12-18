@@ -194,6 +194,27 @@ def test_a_lone_carriage_return_inside_a_literal_block_scalar_is_a_line_break():
     assert _fields("description: |", "  a\r  b", "name: x")["description"] == "a\nb\n"
 
 
+def test_repeated_trailing_carriage_returns_in_a_block_scalar_are_line_breaks():
+    # CRLF is one break; the extra CR before it is a break of its own, as in YAML.
+    text = "---\ndescription: |\n  " + "x" * 1021 + "\r\r\n  y\n---\n"
+    value = parse_frontmatter(text).fields["description"]
+    assert value == "x" * 1021 + "\n\ny\n"
+    assert len(value) == 1025
+
+
+def test_three_trailing_carriage_returns_in_a_block_scalar_are_three_line_breaks():
+    assert _fields("description: |-", "  a\r\r\r", "  b", "name: x") == {
+        "description": "a\n\n\nb",
+        "name": "x",
+    }
+    assert _fields("description: >-", "  a\r\r\r", "  b")["description"] == "a\n\nb"
+
+
+def test_repeated_trailing_carriage_returns_leave_plain_and_quoted_values_clean():
+    for value in ("abc", '"abc"', "'abc'"):
+        assert _fields(f"description: {value}\r\r\r")["description"] == "abc"
+
+
 def test_block_scalar_spans_stay_in_physical_lines_with_lone_carriage_returns():
     text = "---\ndescription: |-\n  " + "x" * 1025 + "\r" * 4 + "  y\n---\n"
     assert parse_frontmatter(text).lines["description"] == (2, 3)
@@ -201,5 +222,61 @@ def test_block_scalar_spans_stay_in_physical_lines_with_lone_carriage_returns():
 
 def test_block_scalar_span_with_a_lone_carriage_return_excludes_the_next_field():
     parsed = parse_frontmatter("---\ndescription: |-\n  a\r  b\nname: x\n---\n")
+    assert parsed.lines["description"] == (2, 3)
+    assert parsed.lines["name"] == (4, 4)
+
+
+def test_extra_carriage_returns_after_a_key_do_not_hide_its_list():
+    text = "---\nallowed-tools:\r\r\n  - Bash\n---\n"
+    assert parse_frontmatter(text).fields == {"allowed-tools": ["Bash"]}
+
+
+def test_extra_carriage_returns_inside_a_quoted_scalar_are_line_breaks():
+    # CR CRLF is two breaks, which YAML folds to one line feed; never a literal CR.
+    for quote in ('"', "'"):
+        text = f"---\ndescription: {quote}a\r\r\n  b{quote}\n---\n"
+        assert parse_frontmatter(text).fields["description"] == "a\nb"
+    three = '---\ndescription: "a\r\r\r\n  b"\n---\n'
+    assert parse_frontmatter(three).fields["description"] == "a\n\nb"
+    later = '---\ndescription: "a\r\n  b\r\r\n  c"\n---\n'
+    assert parse_frontmatter(later).fields["description"] == "a b\nc"
+
+
+def test_quoted_and_plain_multiline_values_fold_with_plain_crlf():
+    assert _fields('description: "a\r', '  b"')["description"] == "a b"
+    assert _fields("description: a\r", "  b")["description"] == "a b"
+
+
+def test_extra_carriage_returns_after_a_block_header_are_leading_blank_lines():
+    cases = {"|": "\nxy\n", "|-": "\nxy", "|+": "\nxy\n", ">": "\nxy\n", ">-": "\nxy"}
+    for style, expected in cases.items():
+        text = f"---\ndescription: {style}\r\r\n  xy\n---\n"
+        assert parse_frontmatter(text).fields["description"] == expected
+    text = "---\ndescription: |\r\r\n  " + "x" * 1023 + "\n---\nname: after\n"
+    assert len(parse_frontmatter(text).fields["description"]) == 1025
+
+
+def test_empty_list_items_ending_in_extra_carriage_returns_keep_the_list():
+    # An empty item is dropped, as for a plain "-"; the items around it stay.
+    text = "---\nallowed-tools:\r\r\n- Read\n-\r\r\n- Write\n---\n"
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Read", "Write"]
+    text = "---\nallowed-tools:\n  - Read\n  -\r\r\n  - Write\n---\n"
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Read", "Write"]
+    text = "---\nallowed-tools:\n  - Read\r\r\n  - Write\n---\n"
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Read", "Write"]
+
+
+def test_a_lone_carriage_return_inside_a_quoted_scalar_is_a_line_break():
+    # YAML reads "a", a blank line of spaces, a blank line and "b" as a, LF, LF, b.
+    text = '---\ndescription: "a\r \r\r\n  b"\n---\n'
+    assert parse_frontmatter(text).fields["description"] == "a\n\nb"
+    text = "---\ndescription: 'a\rb'\n---\n"
+    assert parse_frontmatter(text).fields["description"] == "a b"
+
+
+def test_block_header_carriage_returns_leave_the_next_field_on_its_own_line():
+    text = "---\ndescription: |\r\r\n  xy\nname: x\n---\n"
+    parsed = parse_frontmatter(text)
+    assert parsed.fields == {"description": "\nxy\n", "name": "x"}
     assert parsed.lines["description"] == (2, 3)
     assert parsed.lines["name"] == (4, 4)

@@ -216,6 +216,11 @@ def _is_comment(line: str) -> bool:
     return line.lstrip().startswith("#")
 
 
+def _is_space_comment(line: str) -> bool:
+    """A comment line inside a block scalar, where only spaces (not tabs) indent."""
+    return line.lstrip(" ").startswith("#")
+
+
 def _is_list_item(line: str) -> bool:
     line = line.lstrip()
     return line[:1] == "-" and line[1:2] in ("", " ", "\t")
@@ -223,6 +228,33 @@ def _is_list_item(line: str) -> bool:
 
 def _indent(line: str) -> int:
     return len(line) - len(line.lstrip(" \t"))
+
+
+def _fold_block(texts: list[str]) -> str:
+    """Fold the lines of a ``>`` block scalar the way YAML does.
+
+    Two ordinary lines join with a space. Each blank line between them is a line feed
+    instead. A line that starts with a space or tab ("more indented") keeps the line
+    breaks on both sides of it, so a blank line next to one adds a line feed to the one
+    that is always kept.
+    """
+    out: list[str] = []
+    previous: str | None = None
+    blank = 0
+    for text in texts:
+        if not text:
+            blank += 1
+            continue
+        if previous is None:
+            out.append("\n" * blank)
+        elif previous[0] in " \t" or text[0] in " \t":
+            out.append("\n" * (blank + 1))
+        else:
+            out.append("\n" * blank if blank else " ")
+        out.append(text)
+        previous = text
+        blank = 0
+    return "".join(out)
 
 
 def parse_frontmatter(text: str) -> Frontmatter | None:
@@ -270,40 +302,81 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
         # Blank lines and comments at the end belong to no value. Inside a block scalar or
         # a quoted scalar a # line is text, so it stays.
         quoted = raw[:1] in ("'", '"')
-        trailing = 0
+        width = 0
+        origins: list[int] = []
+        if block:
+            # A lone carriage return is a line break in YAML, so split on it here, keeping
+            # track of the physical line each logical line came from.
+            logical: list[str] = []
+            for number, entry in enumerate(nested):
+                parts = entry.split("\r")
+                logical.extend(parts)
+                origins.extend([number] * len(parts))
+            nested = logical
+            flags = block.group("flags")
+            explicit = next((int(flag) for flag in flags if flag.isdigit()), None)
+            # Only spaces and tabs are blank in a block scalar (a no-break space is text), and
+            # only spaces indent it (a tab is text). A line sets the indentation if anything
+            # follows its spaces, so a line holding just a tab does. A comment line does not,
+            # unless it is the first such line: past that it is text only while it is indented
+            # as far as the block, and a less indented one ends the block.
+            candidates = [entry for entry in nested if entry.lstrip(" ")]
+            indents = [
+                len(entry) - len(entry.lstrip(" "))
+                for entry in candidates
+                if entry is candidates[0] or not _is_space_comment(entry)
+            ]
+            if explicit is not None:
+                width = explicit
+            elif indents:
+                # A space-only line before the first one with text counts too, as in YAML.
+                first = nested.index(candidates[0])
+                width = max(min(indents), *(len(entry) for entry in nested[:first]), 0)
+            else:
+                # No line sets an indentation, so every line is blank, however long.
+                width = max((len(entry) for entry in nested), default=0)
+        if block and width:
+            for position, entry in enumerate(nested):
+                if _is_space_comment(entry) and len(entry) - len(entry.lstrip(" ")) < width:
+                    del nested[position:]
+                    del origins[position:]
+                    break
+        trailing: list[str] = []
         while nested and (
-            not nested[-1].strip() or (not block and not quoted and _is_comment(nested[-1]))
+            not (nested[-1].strip(" \t") if block else nested[-1].strip())
+            or (not block and not quoted and _is_comment(nested[-1]))
         ):
-            if not nested[-1].strip():
-                trailing += 1
+            # Spaces past a block scalar's indentation are text, not a blank line.
+            if block and nested[-1][width:]:
+                break
+            if block and not nested[-1].strip(" \t"):
+                trailing.append(nested[-1])
             nested.pop()
-            index -= 1
+            if block:
+                origins.pop()
+            else:
+                index -= 1
+        if block:
+            index = start + 1 + (origins[-1] + 1 if origins else 0)
         content = [entry for entry in nested if entry.strip()]
         # Lines that hold a value, without the comment lines among them.
         values = [entry for entry in content if not _is_comment(entry)]
         value: str | list[str] | None
         if block:
-            flags = block.group("flags")
-            width = next((int(flag) for flag in flags if flag.isdigit()), None)
-            if width is None:
-                width = min((_indent(entry) for entry in content), default=0)
-            texts = [entry[width:].rstrip() if entry.strip() else "" for entry in nested]
+            # Text past the indentation is kept as written, trailing spaces included: YAML
+            # counts them, and so does the length limit in SG-037.
+            texts = [entry[width:] for entry in nested]
+            has_text = any(texts)
             if block.group("style") == "|":
                 value = "\n".join(texts)
             else:
-                # Folded: lines join with spaces, and a blank line starts a new paragraph.
-                paragraphs: list[list[str]] = [[]]
-                for t in texts:
-                    if t:
-                        paragraphs[-1].append(t)
-                    elif paragraphs[-1]:
-                        paragraphs.append([])
-                value = "\n".join(" ".join(p) for p in paragraphs if p)
+                value = _fold_block(texts)
             # Chomping: the text ends with one line break (clip), none (-) or every
-            # trailing one (+).
+            # trailing one (+). A trailing line with spaces past the indentation keeps them.
             if "+" in flags:
-                value += "\n" * (trailing + 1) if content else "\n" * trailing
-            elif "-" not in flags and content:
+                value += "\n" if has_text else ""
+                value += "".join(entry[width:] + "\n" for entry in reversed(trailing))
+            elif "-" not in flags and has_text:
                 value += "\n"
         elif raw.startswith("["):
             value = _flow_list(raw)

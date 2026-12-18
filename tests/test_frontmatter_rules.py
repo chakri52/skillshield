@@ -125,6 +125,36 @@ def test_sg037_counts_spaces_beyond_an_explicit_block_indent():
     assert "SG-037" in _ids(text)
 
 
+def test_sg037_counts_a_line_of_spaces_past_an_explicit_indent():
+    # |2 keeps 1,024 of the 1,026 spaces, and the final line break makes 1,025.
+    text = "---\nname: weather\ndescription: |2\n" + " " * 1026 + "\n---\n"
+    assert _finding(text, "SG-037").snippets == ["description: |2 (1,025 characters)"]
+
+
+def test_sg037_ignores_a_block_of_only_spaces():
+    text = "---\nname: weather\ndescription: |\n" + " " * 1025 + "\n---\n"
+    assert "SG-037" not in _ids(text)
+
+
+def test_sg037_counts_trailing_spaces_in_a_block_scalar():
+    # 1,024 characters and two trailing spaces: YAML's value is 1,026 characters long.
+    text = "---\nname: weather\ndescription: |-\n  " + "x" * 1024 + "  \n---\n"
+    assert len(parse_frontmatter(text).fields["description"]) == 1026
+    assert _finding(text, "SG-037").snippets == ["description: |- (1,026 characters)"]
+
+
+def test_sg037_counts_the_line_feed_of_a_blank_line_in_a_folded_block():
+    # 512 + 1 + 511 characters: a blank line between two lines is a line feed, so the
+    # value is 1,024 and just fits; a second blank line adds one more and goes over.
+    first, second = "x" * 512, "y" * 511
+    fits = f"---\nname: weather\ndescription: >-\n  {first}\n\n  {second}\n---\n"
+    over = f"---\nname: weather\ndescription: >-\n  {first}\n\n\n  {second}\n---\n"
+    assert len(parse_frontmatter(fits).fields["description"]) == 1024
+    assert "SG-037" not in _ids(fits)
+    assert len(parse_frontmatter(over).fields["description"]) == 1025
+    assert "SG-037" in _ids(over)
+
+
 def test_sg037_counts_a_description_that_starts_below_its_key():
     text = "---\nname: weather\ndescription:\n  " + "x" * 1025 + "\n---\n"
     assert "SG-037" in _ids(text)

@@ -72,6 +72,47 @@ def test_a_block_scalar_preserves_spaces_beyond_its_explicit_indent(style):
     assert _fields(f"description: {style}", "    text")["description"] == "text\n"
 
 
+@pytest.mark.parametrize("style", ["|", ">"])
+def test_a_block_scalar_keeps_trailing_spaces(style):
+    assert _fields(f"description: {style}-", "  one  ", "  two  ")["description"] == (
+        "one  \ntwo  " if style == "|" else "one   two  "
+    )
+
+
+def test_a_literal_block_keeps_spaces_on_a_whitespace_only_line():
+    # Two spaces are the indentation; the other three are text.
+    assert _fields("description: |-", "  a", "     ", "  b")["description"] == "a\n   \nb"
+    # A line no longer than the indentation is just empty.
+    assert _fields("description: |-", "    a", " ", "    b")["description"] == "a\n\nb"
+
+
+def test_a_literal_block_keeps_spaces_on_a_trailing_whitespace_only_line():
+    assert _fields("description: |-", "  a", "   ")["description"] == "a\n "
+    assert _fields("description: |+", "  a", "    ", "")["description"] == "a\n  \n\n"
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        # Each blank line between two ordinary lines is one line feed.
+        (["  a", "  b", "", "  c", "", "", "  d"], "a b\nc\n\nd"),
+        # Blank lines before the first line are line feeds too.
+        (["", "  a", "  b"], "\na b"),
+        # Lines next to a more indented line keep their line breaks.
+        (["  a", "  b", "    c", "    d", "  e"], "a b\n  c\n  d\ne"),
+        (["  a", "", "    c", "", "  e"], "a\n\n  c\n\ne"),
+        # A whitespace-only line past the indentation is more indented text.
+        (["  a", "    ", "  b"], "a\n  \nb"),
+        (["  a", "   ", "  b"], "a\n \nb"),
+        # A tab starts a more indented line as well.
+        (["  a", "  \tb", "  c"], "a\n\tb\nc"),
+    ],
+)
+def test_a_folded_block_follows_yaml_folding(lines, expected):
+    # Expected values were read from a YAML parser.
+    assert _fields("description: >-", *lines)["description"] == expected
+
+
 def test_a_plain_scalar_may_start_on_the_line_below_its_key():
     assert _fields("description:", "  Gets the weather", "  for a city. # note") == {
         "description": "Gets the weather for a city."
@@ -93,3 +134,61 @@ def test_a_trailing_comment_is_not_part_of_a_plain_value():
 
     assert frontmatter.fields["description"] == "Weather."
     assert frontmatter.lines["description"] == (2, 2)
+
+
+@pytest.mark.parametrize("header", ["|", ">", "|-", ">+"])
+def test_a_block_holding_only_spaces_sets_no_indentation_and_reads_as_empty(header):
+    # No line has text, so none sets an indentation: they are all blank lines.
+    value = _fields(f"description: {header}", " " * 1025, "name: x")["description"]
+    assert value == ("\n" if header.endswith("+") else "")
+
+
+@pytest.mark.parametrize("header", ["|2", ">2+"])
+def test_an_explicit_indent_block_keeps_a_line_of_only_spaces_past_the_indent(header):
+    value = _fields(f"description: {header}", " " * 1026, "name: x")["description"]
+    # 1,024 spaces past the indent, then the final line break.
+    assert value == " " * 1024 + "\n"
+
+
+def test_a_no_break_space_is_text_in_a_block_scalar():
+    # Only a space or a tab is blank: the no-break space sets the indentation and is kept.
+    assert _fields("description: >", "   ", "    text")["description"] == " \n  text\n"
+    assert _fields("description: |-", "   ")["description"] == " "
+
+
+def test_a_tab_does_not_indent_a_block_scalar():
+    assert _fields("description: |-", "  \tc")["description"] == "\tc"
+
+
+def test_a_line_holding_only_a_tab_sets_the_indentation_of_a_block_scalar():
+    # The two spaces indent the first line; the tab is its text. The next line is more indented.
+    value = _fields("description: >-", "  \t", "    text", "name: x")["description"]
+    assert value == "\t\n  text"
+    long_value = _fields("description: >-", "  \t", "    " + "x" * 1024)["description"]
+    assert long_value == "\t\n  " + "x" * 1024
+
+
+def test_a_comment_less_indented_than_a_block_scalar_ends_it():
+    fields = _fields("description: >-", "    " + "x" * 1024, "  # comment", "name: y")
+    assert fields["description"] == "x" * 1024
+    assert fields["name"] == "y"
+
+
+def test_a_comment_as_indented_as_a_block_scalar_is_text():
+    value = _fields("description: |-", "  a", "  # b", "name: y")["description"]
+    assert value == "a\n# b"
+
+
+def test_a_lone_carriage_return_inside_a_folded_block_scalar_is_a_line_break():
+    assert _fields("description: >-", "  a\r\r  b", "name: x") == {
+        "description": "a\nb",
+        "name": "x",
+    }
+
+
+def test_a_lone_carriage_return_inside_a_literal_block_scalar_is_a_line_break():
+    assert _fields("description: |-", "  a\r\r  b", "name: x") == {
+        "description": "a\n\nb",
+        "name": "x",
+    }
+    assert _fields("description: |", "  a\r  b", "name: x")["description"] == "a\nb\n"

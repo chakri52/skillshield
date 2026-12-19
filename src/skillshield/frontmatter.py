@@ -72,8 +72,8 @@ def _strip_comment(value: str) -> str:
     """A plain scalar ends at a # that follows whitespace."""
     for index, char in enumerate(value):
         if char == "#" and (index == 0 or value[index - 1] in " \t"):
-            return value[:index].rstrip()
-    return value.rstrip()
+            return value[:index].rstrip(" \t")
+    return value.rstrip(" \t")
 
 
 def _unquote(value: str) -> str | None:
@@ -127,7 +127,8 @@ def _unquote(value: str) -> str | None:
 
 
 def _scalar(value: str) -> str | None:
-    value = value.strip()
+    # Only spaces and tabs separate: a no-break space at the end is part of a plain scalar.
+    value = value.strip(" \t\r")
     if value[:1] in ("'", '"'):
         return _unquote(value)
     return _strip_comment(value)
@@ -179,6 +180,8 @@ class _OpenScan:
         # plain text (Bash") is not a real closing quote.
         self.clean: bool | None = None
         self.pending = False
+        # What follows the ] that closed the list, on its line; set only when one does.
+        self.tail = ""
         self.feed(text[1:])
 
     def feed(self, line: str) -> bool:
@@ -212,6 +215,7 @@ class _OpenScan:
                     self.started = False
                 elif char == "]":
                     self.open = False
+                    self.tail = line[index + 1 :]
                 elif not char.isspace():
                     self.started = True
             self.previous = char
@@ -249,11 +253,52 @@ def _quote_closes_ahead(
             if probe.clean is not None:
                 # Only the first closing quote counts. One followed by plain text, like the
                 # quote opening the next field's list, is not the end of this scalar.
-                if probe.clean:
+                if probe.clean and _list_closes_ahead(probe, body, number + 1, memo):
                     memo["ok:" + quote] = (start, number)
-                return probe.clean
+                    return True
+                return False
     memo["fail:" + quote] = (start, start)
     return False
+
+
+def _list_closes_ahead(probe: _OpenScan, body: list[str], number: int, memo: dict) -> bool:
+    """Whether a flow list whose quote just closed is itself closed by a ] before the end.
+
+    A key-looking line is text of the list only if the list can end after it. Where the scan
+    stands at the start of a line is all that decides the rest, so each line is read once per
+    state it is reached in, and the answer for every line passed is remembered in memo.
+    """
+    if not probe.flow:
+        return True
+    seen: list[str] = []
+    result = False
+    while True:
+        if not probe.open:
+            # A ] only ends the list if nothing but a comment follows it on its line.
+            rest = probe.tail.strip()
+            result = not rest or rest.startswith("#")
+            break
+        if number >= len(body):
+            break
+        if (
+            not probe.quote
+            and body[number].strip()
+            and _indent(body[number]) == 0
+            and _KEY_LINE.match(body[number].rstrip("\r"))
+        ):
+            break  # outside a quote, a key line starts the next field, so the list is unclosed
+        if body[number].strip():
+            key = f"list:{number}:{probe.quote}:{probe.started}"
+            known = memo.get(key)
+            if known is not None:
+                result = bool(known[0])
+                break
+            seen.append(key)
+            probe.feed(body[number])
+        number += 1
+    for key in seen:
+        memo[key] = (int(result), 0)
+    return result
 
 
 def _flow_list(value: str) -> list[str] | None:
@@ -336,6 +381,60 @@ def _join_flow(first: str, breaks: int, lines: list[str]) -> str:
     return "\n".join([head, *(line.lstrip(" \t") for line in lines)])
 
 
+def _continues_item(entry: str, depth: int) -> bool:
+    """Whether a line belongs to a block-list item whose quote is still open.
+
+    A blank line does, wherever it is. So does a line indented deeper than the dash, and one
+    at the dash's own indentation unless it starts the next item.
+    """
+    if _blank(entry):
+        return True
+    indent = _indent(entry)
+    return indent > depth or (indent == depth and not _is_list_item(entry))
+
+
+def _block_list(lines: list[str]) -> list[str] | None:
+    """Items of a ``- item`` list, where a quoted item may run on over more indented lines.
+
+    None if a line is neither an item, a comment, a blank line nor the continuation of an
+    item's open quote; the caller then reads the lines as before. A quote still open at the
+    end drops that last item and keeps the ones before it, as an unclosed quote in the
+    middle does; if it is the only item there is nothing to keep and the result is None too.
+    """
+    groups: list[list[str]] = []
+    scan: _OpenScan | None = None
+    depth = 0
+    for entry in lines:
+        if scan is not None and scan.open and _continues_item(entry, depth):
+            groups[-1].append(entry)
+            if not _blank(entry):
+                scan.feed(entry)
+            continue
+        if scan is not None and scan.open:
+            if not (_indent(entry) == depth and _is_list_item(entry)):
+                return None
+            groups.pop()  # the next item starts: the unclosed one is dropped, not its neighbours
+        if _blank(entry) or _is_comment(entry):
+            continue
+        if not _is_list_item(entry):
+            return None
+        text = entry.lstrip(" \t")[1:]
+        depth = _indent(entry)
+        groups.append([text])
+        head = text.strip(" \t\r")
+        scan = _OpenScan(head) if head[:1] in ("'", '"') else None
+    if scan is not None and scan.open:
+        if len(groups) < 2:
+            return None
+        groups.pop()
+    items = []
+    for group in groups:
+        item = _scalar(group[0]) if len(group) == 1 else _fold_quoted_scalar(group)
+        if item:
+            items.append(item)
+    return items
+
+
 def _fold_plain(lines: list[str]) -> str:
     """Fold the lines of a plain scalar the way YAML does.
 
@@ -346,7 +445,7 @@ def _fold_plain(lines: list[str]) -> str:
     out: list[str] = []
     blank = 0
     for line in (part for entry in lines for part in entry.split("\r")):
-        text = line.strip()
+        text = line.strip(" \t")
         if not text:
             blank += 1
         elif not _is_comment(text):
@@ -358,7 +457,12 @@ def _fold_plain(lines: list[str]) -> str:
 
 
 def _is_comment(line: str) -> bool:
-    return line.lstrip().startswith("#")
+    return line.lstrip(" \t").startswith("#")
+
+
+def _blank(line: str) -> bool:
+    """Whether a line holds only spaces, tabs and CRs; a no-break space is text."""
+    return not line.strip(" \t\r")
 
 
 def _is_space_comment(line: str) -> bool:
@@ -412,12 +516,17 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
     # end of a line are line breaks of their own, which block scalars keep.
     lines: list[str] = []
     physical: list[int] = []
+    # In a file with no line feeds at all the CRs are its line breaks, so each part of a line
+    # is a line of its own, and CRs left at the end of one are blank lines after it.
+    cr_only = "\n" not in text
+    counted = 0
     for number, raw_line in enumerate(text.lstrip("\ufeff").split("\n")):
         if raw_line.endswith("\r"):
             raw_line = raw_line[:-1]
         for part in _LONE_CR.split(raw_line):
             lines.append(part)
-            physical.append(number)
+            physical.append(counted if cr_only else number)
+            counted += 1 + len(part) - len(part.rstrip("\r"))
     if lines[0].rstrip() != _OPENING:
         return None
     for closing, line in enumerate(lines[1:], start=1):
@@ -443,7 +552,7 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
         if key[:1] in ("'", '"'):
             key = key[1:-1]
         raw_value = match.group("value") or ""
-        raw = raw_value.strip()
+        raw = raw_value.strip(" \t")
         if raw.startswith("#"):
             raw = ""
         block = _BLOCK_SCALAR.match(raw)
@@ -462,10 +571,11 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
         is_open = scan is not None and scan.open
         is_flow = raw[:1] == "["
         closed_at = -1  # how many lines it took to close the list
+        decided = False  # whether the first line below an empty key has been looked at
         while index < len(body):
             entry = body[index]
             if not (
-                not entry.strip()
+                _blank(entry)
                 or _indent(entry)
                 or (not raw and (_is_list_item(entry) or _is_comment(entry)))
                 or (
@@ -502,10 +612,18 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
             ):
                 break
             nested.append(entry)
-            if is_open and entry.strip():
+            if is_open and not _blank(entry):
                 is_open = scan.feed(entry)
                 if not is_open:
                     closed_at = len(nested)
+            elif not raw and not decided and not _blank(entry) and not _is_comment(entry):
+                # A flow list that starts on the line below its key is tracked from here, so
+                # its unindented lines are taken, but never a key line.
+                decided = True
+                if entry.lstrip(" \t")[:1] == "[":
+                    scan = _OpenScan(entry.strip(" \t\r"))
+                    is_flow = True
+                    is_open = scan.open
             index += 1
         # Blank lines and comments at the end belong to no value. Inside a block scalar or
         # a quoted scalar a # line is text, so it stays.
@@ -553,17 +671,19 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
                     break
         if not raw and not block:
             # A list that starts on the line below its key: find the line that closes it.
-            first = next((n for n, e in enumerate(nested) if e.strip() and not _is_comment(e)), -1)
+            first = next(
+                (n for n, e in enumerate(nested) if not _blank(e) and not _is_comment(e)), -1
+            )
             if first >= 0 and nested[first].lstrip()[:1] == "[":
-                nested_scan = _OpenScan(nested[first].strip())
+                nested_scan = _OpenScan(nested[first].strip(" \t\r"))
                 for number in range(first + 1, len(nested)):
                     if not nested_scan.open:
                         break
-                    if nested[number].strip() and not nested_scan.feed(nested[number]):
+                    if not _blank(nested[number]) and not nested_scan.feed(nested[number]):
                         closed_at = number + 1
         trailing: list[str] = []
         while nested and (
-            not (nested[-1].strip(" \t") if block else nested[-1].strip())
+            (not nested[-1].strip(" \t") if block else _blank(nested[-1]))
             or (
                 not block
                 and not quoted
@@ -584,10 +704,11 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
                 index -= 1
         if block:
             index = start + 1 + (origins[-1] + 1 if origins else 0)
-        content = [entry for entry in nested if entry.strip()]
+        content = [entry for entry in nested if not _blank(entry)]
         # Lines that hold a value, without the comment lines among them.
         values = [entry for entry in content if not _is_comment(entry)]
         value: str | list[str] | None
+        block_items = _block_list(nested) if not raw and values else None
         if block:
             # Text past the indentation is kept as written, trailing spaces included: YAML
             # counts them, and so does the length limit in SG-037.
@@ -615,6 +736,8 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
             value = _fold_plain([raw + "\r" * header_breaks, *nested])
         elif not values:
             value = ""
+        elif block_items is not None:
+            value = block_items
         elif all(_is_list_item(entry) for entry in values):
             items = [_scalar(entry.lstrip()[1:]) for entry in values]
             value = [item for item in items if item]
@@ -636,6 +759,13 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
             height = (origins[-1] + 1 if origins else 0) if block else len(nested)
             result.lines[key] = (body_lines[start], body_lines[start + height])
     return result
+
+
+def source_lines(text: str) -> list[str]:
+    """The lines of a file as parse_frontmatter numbers them: split at line feeds, or at CRs in
+    a file that has no line feed."""
+    text = text.lstrip("\ufeff")
+    return text.split("\r" if "\n" not in text else "\n")
 
 
 def declared_tools(value: str | list[str] | None) -> list[str]:

@@ -545,3 +545,173 @@ def test_a_cr_split_quote_that_closes_on_the_same_physical_line_stays_one_value(
     assert fields["allowed-tools"] == "Bash"
     fields = parse_frontmatter('---\ndescription: "a\rb"\nallowed-tools: Bash\n---\n').fields
     assert fields["description"] == "a b"
+
+
+# ── Round: block-list quoted continuations, flow list below a key, CR-only lines, NBSP ──
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_a_quoted_block_list_item_continued_on_an_indented_line_stays_one_item(quote):
+    # PyYAML reads ['Bash', 'Read more'].
+    lines = ["allowed-tools:", f"  - {quote}Bash{quote}", f"  - {quote}Read", f"    more{quote}"]
+    assert _fields(*lines, "name: x") == {"allowed-tools": ["Bash", "Read more"], "name": "x"}
+
+
+def test_a_block_list_with_a_continued_item_keeps_comments_and_empty_items():
+    fields = _fields(
+        "allowed-tools:", '- "Read', '  more"  # c', "# note", "-", "- Bash", "name: x"
+    )
+    assert fields == {"allowed-tools": ["Read more", "Bash"], "name": "x"}
+
+
+def test_a_block_list_item_with_an_unclosed_quote_still_drops_only_that_item():
+    # Guard: passes before and after the change.
+    assert _fields("allowed-tools:", '  - "oops', "  - Bash") == {"allowed-tools": ["Bash"]}
+
+
+def test_an_unclosed_flow_list_does_not_take_a_key_line_whose_value_fakes_a_quote_close():
+    parsed = parse_frontmatter('---\ndescription: ["\nallowed-tools: [Bash]\nname: "# note"\n---\n')
+    assert parsed.fields["allowed-tools"] == ["Bash"]
+    assert parsed.fields["name"] == "# note"
+    assert parsed.fields["description"] is None
+
+
+# Guard: passes before and after the change.
+def test_a_key_looking_line_in_a_quoted_item_is_text_when_the_list_closes_later():
+    text = '---\nallowed-tools: [Bash, "a\nname: b", "c"\n  , d]\nname: z\n---\n'
+    fields = parse_frontmatter(text).fields
+    assert fields == {"allowed-tools": ["Bash", "a name: b", "c", "d"], "name": "z"}
+
+
+def test_a_flow_list_opened_below_its_key_takes_an_unindented_closing_line():
+    # PyYAML reads ['Read', 'Bash'].
+    assert _fields("allowed-tools:", "  [Read,", "Bash]", "name: x") == {
+        "allowed-tools": ["Read", "Bash"],
+        "name": "x",
+    }
+
+
+# Guard: passes before and after the change.
+def test_an_unclosed_flow_list_opened_below_its_key_does_not_swallow_the_next_field():
+    fields = _fields("allowed-tools:", "  [Read,", "name: x")
+    assert fields["name"] == "x"
+    assert fields["allowed-tools"] is None
+
+
+def test_a_carriage_return_only_file_numbers_every_field_line():
+    text = "---\rname: x\rdescription: y\rallowed-tools: Bash\r---\r"
+    assert parse_frontmatter(text).lines == {
+        "name": (2, 2),
+        "description": (3, 3),
+        "allowed-tools": (4, 4),
+    }
+
+
+def test_trailing_no_break_space_is_part_of_a_plain_scalar():
+    # PyYAML keeps U+00A0 as content: separation whitespace is only space and tab.
+    value = parse_frontmatter("---\ndescription: xx\u00a0\n---\n").fields["description"]
+    assert value == "xx\u00a0"
+    value = parse_frontmatter("---\ndescription: " + "x" * 1024 + "\u00a0 \t\n---\n")
+    assert value.fields["description"] == "x" * 1024 + "\u00a0"
+
+
+def test_a_no_break_space_ending_a_continuation_line_is_kept():
+    text = "---\ndescription: " + "x" * 1022 + "\n  y\u00a0\n---\n"
+    value = parse_frontmatter(text).fields["description"]
+    assert value == "x" * 1022 + " y\u00a0"
+    assert len(value) == 1025
+
+
+def test_a_line_holding_only_a_no_break_space_is_content():
+    value = parse_frontmatter("---\ndescription: a\n  \u00a0\n---\n").fields["description"]
+    assert value == "a \u00a0"
+
+
+# ── Round: block-list continuations at the dash indentation and across blank lines ──
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_a_quoted_block_list_item_continued_at_the_dash_indentation_stays_one_item(quote):
+    # PyYAML reads ['Bash', 'Read more'].
+    lines = ["allowed-tools:", f"  - {quote}Bash{quote}", f"  - {quote}Read", f"  more{quote}"]
+    assert _fields(*lines, "name: x") == {"allowed-tools": ["Bash", "Read more"], "name": "x"}
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_a_blank_line_inside_a_quoted_block_list_item_is_a_line_feed(quote):
+    # PyYAML reads ['Bash', 'Read\nmore'].
+    lines = [
+        "allowed-tools:",
+        f"  - {quote}Bash{quote}",
+        f"  - {quote}Read",
+        "",
+        f"    more{quote}",
+    ]
+    assert _fields(*lines, "name: x") == {"allowed-tools": ["Bash", "Read\nmore"], "name": "x"}
+
+
+def test_a_list_item_at_the_dash_indentation_ends_an_open_quote_as_before():
+    # Guard: passes before and after the change.
+    assert _fields("allowed-tools:", '  - "Bash"', '  - "oops', '  - "Read"') == {
+        "allowed-tools": ["Bash", "Read"]
+    }
+
+
+# ── Round 3 ──
+
+
+def test_a_bracket_of_a_later_field_does_not_close_an_unclosed_list():
+    assert _fields(
+        'description: ["', "allowed-tools: [Bash]", 'name: "# note"', "other: [Read]"
+    ) == {
+        "description": None,
+        "allowed-tools": ["Bash"],
+        "name": "# note",
+        "other": ["Read"],
+    }
+
+
+def test_a_list_still_closes_on_a_continuation_line_after_a_key_looking_line():
+    # Guard: inside an open quote a key-looking line is text.
+    fields = _fields('allowed-tools: [Bash, "a', "name: b", '  c"]')
+    assert fields["allowed-tools"] == ["Bash", "a name: b c"]
+
+
+def test_an_unclosed_block_item_keeps_its_neighbours():
+    assert _fields("allowed-tools:", '  - "Read', '    more"', '  - "oops', "  - Bash") == {
+        "allowed-tools": ["Read more", "Bash"]
+    }
+
+
+def test_an_unclosed_last_block_item_keeps_the_complete_ones_before_it():
+    assert _fields("allowed-tools:", '  - "Bash"', '  - "Read', '    more"', '  - "oops') == {
+        "allowed-tools": ["Bash", "Read more"]
+    }
+
+
+def test_a_lone_unclosed_block_item_is_still_not_a_list():
+    # Guard: passes before and after the change (nothing complete precedes it).
+    assert _fields("allowed-tools:", '  - "oops') == {"allowed-tools": []}
+
+
+def test_a_closing_bracket_followed_by_junk_does_not_close_the_list_for_the_look_ahead():
+    text = '---\ndescription: ["\nallowed-tools: [Bash]\nname: "# note"\n  ] junk\n---\n'
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Bash"]
+
+
+# Guard: passes before and after the change (a ] and a comment is a real close).
+def test_a_closing_bracket_followed_by_a_comment_still_closes_the_list():
+    text = '---\ndescription: ["\nallowed-tools: [Bash]\nname: "# note"\n  ] # c\n---\n'
+    assert parse_frontmatter(text).fields == {"description": [" allowed-tools: [Bash] name: "]}
+
+
+# Guard: passes before and after the change; it keeps the look-ahead linear.
+def test_many_fake_closes_each_followed_by_a_field_stay_fast():
+    import time
+
+    lines = ['description: ["']
+    for i in range(3000):
+        lines += [f'k{i}: "# x"', f"o{i}: [Read]"]
+    start = time.perf_counter()
+    _fields(*lines)
+    assert time.perf_counter() - start < 2

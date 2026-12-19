@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from skillshield.domains import extract_domains
-from skillshield.frontmatter import parse_frontmatter
+from skillshield.frontmatter import parse_frontmatter, source_lines
 from skillshield.mcp import ListingError, ToolListing, parse_listing
 from skillshield.models import BatchScanReport, Finding, SkillScanResult
 from skillshield.rules import (
@@ -1102,7 +1102,7 @@ def _mark_frontmatter_findings(text: str, findings: list[Finding]) -> None:
     frontmatter = parse_frontmatter(text)
     if frontmatter is None:
         return
-    lines = text.lstrip("\ufeff").split("\n")
+    lines = source_lines(text)
     spans = [
         (key, frontmatter.lines[key])
         for key in _ALWAYS_LOADED_FIELDS

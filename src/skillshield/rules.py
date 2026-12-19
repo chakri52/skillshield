@@ -21,7 +21,14 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
 
-from skillshield.frontmatter import declared_tools, parse_frontmatter
+from skillshield.frontmatter import (
+    _KEY_LINE,
+    _is_list_item,
+    _OpenScan,
+    declared_tools,
+    parse_frontmatter,
+    source_lines,
+)
 from skillshield.mcp import McpTool, ToolListing
 
 
@@ -10100,7 +10107,7 @@ def _frontmatter_of(text: str):
 def _field_source(text: str, frontmatter, key: str) -> list[tuple[int, str]]:
     """(line number, line) for each line a frontmatter field spans, as written."""
     first, last = frontmatter.lines[key]
-    lines = text.lstrip("﻿").split("\n")
+    lines = source_lines(text)
     return [(number, lines[number - 1].rstrip("\r")) for number in range(first, last + 1)]
 
 
@@ -10119,10 +10126,30 @@ def _unrestricted_shell_lines(text: str) -> list[tuple[int, str]]:
     # the evidence is the line the field starts on.
     source = _field_source(text, frontmatter, "allowed-tools")
     found = []
-    for number, line in source:
+    scan: _OpenScan | None = None
+    dash_depth: int | None = None  # set while the scan was started by a block-list item
+    for index, (number, line) in enumerate(source):
         value = line.strip()
-        if value.startswith("allowed-tools"):
-            value = value.partition(":")[2]
+        if index == 0:
+            header = _KEY_LINE.match(line)
+            if header:
+                value = (header.group("value") or "").strip()
+        if scan is not None and scan.open and dash_depth is not None:
+            if _is_list_item(line) and len(line) - len(line.lstrip(" \t")) == dash_depth:
+                scan = None  # the next item starts, so the unclosed one has ended
+        if scan is not None and scan.open:
+            # A line that starts inside a quote or list opened earlier is text of an item,
+            # not a declaration of its own, so it is not read alone.
+            in_quote = bool(scan.quote)
+            scan.feed(line)
+            if in_quote:
+                continue
+        else:
+            head = value.strip()
+            is_item = head[:1] == "-"
+            head = head[1:].strip() if is_item else head
+            scan = _OpenScan(head) if head[:1] in ("'", '"', "[") else None
+            dash_depth = len(line) - len(line.lstrip(" \t")) if is_item else None
         value = _FRONTMATTER_COMMENT.sub("", value)
         value = value.strip().lstrip("-[").rstrip("]").strip()
         tools = declared_tools(value.replace("'", "").replace('"', ""))

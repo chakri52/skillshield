@@ -626,3 +626,13 @@ def test_sg036_does_not_reset_on_a_dash_with_no_space_after_it():
     text = '---\nname: x\nallowed-tools:\n  - "Bash"\n  - "Read\n  -Bash\n    more"\n---\n'
     assert parse_frontmatter(text).fields["allowed-tools"] == ["Bash", "Read -Bash more"]
     assert _finding(text, "SG-036").line_numbers == [4]
+
+
+def test_sg036_flags_a_quoted_block_item_continued_below_its_key():
+    text = '---\nname: demo\nallowed-tools:\n- "Ba\\\nsh"\n---\nbody\n'
+    assert "SG-036" in _ids(text)
+
+
+def test_sg036_is_not_raised_by_a_quoted_item_that_only_contains_a_dash_bash_text():
+    text = '---\nname: demo\nallowed-tools:\n  - "Read(a:*\n  - Bash\n  - )"\n---\nbody\n'
+    assert "SG-036" not in _ids(text)

@@ -715,3 +715,70 @@ def test_many_fake_closes_each_followed_by_a_field_stay_fast():
     start = time.perf_counter()
     _fields(*lines)
     assert time.perf_counter() - start < 2
+
+
+# Expected values below were checked against PyYAML.
+def test_a_dash_line_inside_a_quote_that_closes_later_is_not_a_new_item():
+    assert _fields("allowed-tools:", '  - "Bash(git status:*', "  - Bash", '  - )"') == {
+        "allowed-tools": ["Bash(git status:* - Bash - )"]
+    }
+
+
+def test_a_dash_line_after_a_quote_that_never_closes_still_starts_the_next_item():
+    # Guard: the unclosed item drops, its neighbours stay.
+    assert _fields("allowed-tools:", '  - "Bash(git', "  - Read") == {"allowed-tools": ["Read"]}
+
+
+def test_a_quoted_block_item_below_its_key_continues_over_an_escaped_line_break():
+    text = '---\nallowed-tools:\n- "Ba\\\nsh"\n---\n'
+    assert parse_frontmatter(text).fields == {"allowed-tools": ["Bash"]}
+
+
+def test_a_quoted_block_item_below_its_key_still_lets_the_next_field_survive():
+    # Guard: a quote that never closes must not swallow the field after it.
+    fields = _fields("allowed-tools:", '- "Read', "name: demo")
+    assert fields["name"] == "demo"
+
+
+def test_a_comment_looking_line_inside_a_quoted_block_item_is_text():
+    assert _fields("allowed-tools:", '  - "Read', '    # note"') == {
+        "allowed-tools": ["Read # note"]
+    }
+
+
+def test_a_real_comment_between_block_items_is_still_skipped():
+    assert _fields("allowed-tools:", "  - Read", "  # note", "  - Grep") == {
+        "allowed-tools": ["Read", "Grep"]
+    }
+
+
+# Guard: passes before and after the change; the quote look-ahead in a block list stays linear.
+def test_many_dash_lines_after_unclosed_quotes_stay_fast():
+    import time
+
+    lines = ["allowed-tools:"] + ['  - "Bash', "  - Read"] * 5000
+    start = time.perf_counter()
+    _fields(*lines)
+    assert time.perf_counter() - start < 2
+
+
+def test_a_block_item_quote_that_closes_later_takes_the_field_lines_as_text():
+    # PyYAML folds the whole thing into one item, field-looking lines included.
+    assert _fields(
+        "allowed-tools:", '  - "Read', "  - Bash", "name: demo", "description: |", '  end"'
+    ) == {"allowed-tools": ["Read - Bash name: demo description: | end"]}
+
+
+def test_a_block_item_quote_that_never_closes_keeps_neighbours_and_later_fields():
+    assert _fields("allowed-tools:", '  - "Read', "  - Bash", "name: demo") == {
+        "allowed-tools": ["Bash"],
+        "name": "demo",
+    }
+
+
+def test_a_quoted_item_after_an_unclosed_one_is_a_neighbour_and_may_continue():
+    assert _fields("allowed-tools:", '- "Read', '- "Ba\\', 'sh"') == {"allowed-tools": ["Bash"]}
+
+
+def test_a_quoted_item_after_an_unclosed_one_stays_a_neighbour():
+    assert _fields("allowed-tools:", '- "oops', '- "Read"') == {"allowed-tools": ["Read"]}

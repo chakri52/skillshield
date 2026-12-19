@@ -92,3 +92,45 @@ def test_sg036_many_unclosed_quotes_on_key_lines_stay_fast():
     assert matches == ["allowed-tools: [Bash]"]
     assert parse_frontmatter(payload).fields["allowed-tools"] == ["Bash"]
     assert elapsed < BUDGET_SECONDS, elapsed
+
+
+def test_one_unclosed_item_quote_then_many_plain_items_stays_fast():
+    payload = "---\nallowed-tools:\n" + '- "Read\n' + "- Read\n" * 5000 + "name: x\n---\n"
+    start = time.perf_counter()
+    fields = parse_frontmatter(payload).fields
+    elapsed = time.perf_counter() - start
+    assert fields["name"] == "x"
+    assert fields["allowed-tools"] == ["Read"] * 5000
+    assert elapsed < 2, elapsed
+
+
+def test_repeated_unclosed_item_then_quoted_neighbour_stays_fast():
+    payload = "---\nallowed-tools:\n" + '- "Read\n- "Ba\\\nsh"\n' * 3000 + "name: x\n---\n"
+    start = time.perf_counter()
+    fields = parse_frontmatter(payload).fields
+    elapsed = time.perf_counter() - start
+    assert fields["name"] == "x"
+    assert fields["allowed-tools"] == ["Bash"] * 3000
+    assert elapsed < 2, elapsed
+
+
+def test_one_unclosed_item_quote_with_junk_after_a_far_closing_quote_stays_fast():
+    payload = "---\nallowed-tools:\n" + '- "Read\n' + "- Bash\n" * 5000 + 'x" junk\nname: x\n---\n'
+    start = time.perf_counter()
+    fields = parse_frontmatter(payload).fields
+    elapsed = time.perf_counter() - start
+    assert fields["name"] == "x"
+    assert elapsed < 2, elapsed
+
+
+def test_one_unclosed_item_quote_with_far_junk_closing_then_neighbour_stays_fast():
+    payload = (
+        '---\nallowed-tools:\n  - "Bash\n' + "  - Read\n" * 5000 + '  - junk"tail\n  - Grep\n---\n'
+    )
+    start = time.perf_counter()
+    tools = parse_frontmatter(payload).fields["allowed-tools"]
+    elapsed = time.perf_counter() - start
+    assert "Bash" not in tools
+    assert tools.count("Read") == 5000
+    assert "Grep" in tools
+    assert elapsed < 2, elapsed

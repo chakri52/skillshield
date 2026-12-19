@@ -205,6 +205,8 @@ class _OpenScan:
                     continue
                 self.quote = ""
                 self.open = self.flow
+                if not self.flow and self.clean is None:
+                    self.tail = line[index + 1 :]  # what a plain scalar's quote is followed by
                 if self.clean is None:
                     self.pending = True
             elif self.flow and not self.quote:
@@ -243,6 +245,9 @@ def _quote_closes_ahead(
     closing = memo.get("ok:" + quote)
     if closing is not None and closing[0] <= start <= closing[1]:
         return True
+    rejected = memo.get("bad:" + quote)
+    if rejected is not None and rejected[0] <= start <= rejected[1]:
+        return False
     probe = copy.copy(scan)
     # Only a closing quote met during this lookahead counts, not one the scan already saw.
     probe.clean = None
@@ -253,9 +258,15 @@ def _quote_closes_ahead(
             if probe.clean is not None:
                 # Only the first closing quote counts. One followed by plain text, like the
                 # quote opening the next field's list, is not the end of this scalar.
+                if not probe.flow and probe.tail.strip()[:1] not in ("", "#"):
+                    # Text after the closing quote: not the end of this scalar. Every start
+                    # up to this line meets the same first closing quote, so remember it.
+                    memo["bad:" + quote] = (start, number)
+                    return False
                 if probe.clean and _list_closes_ahead(probe, body, number + 1, memo):
                     memo["ok:" + quote] = (start, number)
                     return True
+                memo["bad:" + quote] = (start, number)
                 return False
     memo["fail:" + quote] = (start, start)
     return False
@@ -404,8 +415,19 @@ def _block_list(lines: list[str]) -> list[str] | None:
     groups: list[list[str]] = []
     scan: _OpenScan | None = None
     depth = 0
-    for entry in lines:
-        if scan is not None and scan.open and _continues_item(entry, depth):
+    lookahead: dict[str, tuple[int, int]] = {}
+    for number, entry in enumerate(lines):
+        if (
+            scan is not None
+            and scan.open
+            and (
+                _continues_item(entry, depth)
+                # If the quote closes further on, every line up to it is text, whatever its
+                # indentation, a field-looking one too. One that never closes leaves a dash at
+                # the item's indentation to start the next item.
+                or _quote_closes_ahead(scan, lines, number, lookahead)
+            )
+        ):
             groups[-1].append(entry)
             if not _blank(entry):
                 scan.feed(entry)
@@ -572,6 +594,7 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
         is_flow = raw[:1] == "["
         closed_at = -1  # how many lines it took to close the list
         decided = False  # whether the first line below an empty key has been looked at
+        item_depth = -1  # the indentation of the dash of a block item whose quote is open
         while index < len(body):
             entry = body[index]
             if not (
@@ -599,6 +622,14 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
                         )
                         or (
                             not is_flow
+                            and not raw
+                            and (
+                                not _KEY_LINE.match(entry.rstrip("\r"))
+                                or _quote_closes_ahead(scan, body, index, lookahead)
+                            )
+                        )
+                        or (
+                            not is_flow
                             and body_lines[index] == body_lines[index - 1]
                             # The same physical line goes on only while the quote can still
                             # close; a key-looking line after an unclosed quote is a field.
@@ -612,18 +643,41 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
             ):
                 break
             nested.append(entry)
-            if is_open and not _blank(entry):
+            if (
+                is_open
+                and item_depth >= 0
+                and _is_list_item(entry)
+                and _indent(entry) == item_depth
+                and not _quote_closes_ahead(scan, body, index, lookahead)
+            ):
+                # A dash after an unclosed quoted item starts the next item, which is read
+                # from its own quote, so the lines below it may continue it.
+                item = entry.strip(" \t\r")[1:].strip(" \t")
+                scan = _OpenScan(item) if item[:1] in ("'", '"') else None
+                is_open = scan is not None and scan.open
+                item_depth = _indent(entry) if scan else -1
+            elif is_open and not _blank(entry):
                 is_open = scan.feed(entry)
                 if not is_open:
                     closed_at = len(nested)
-            elif not raw and not decided and not _blank(entry) and not _is_comment(entry):
+            elif not raw and not _blank(entry) and not _is_comment(entry):
                 # A flow list that starts on the line below its key is tracked from here, so
                 # its unindented lines are taken, but never a key line.
-                decided = True
-                if entry.lstrip(" \t")[:1] == "[":
-                    scan = _OpenScan(entry.strip(" \t\r"))
-                    is_flow = True
-                    is_open = scan.open
+                head = entry.strip(" \t\r")
+                if not decided:
+                    decided = True
+                    if head[:1] == "[":
+                        scan = _OpenScan(head)
+                        is_flow = True
+                        is_open = scan.open
+                if not is_flow and _is_list_item(entry):
+                    # A quoted item of a block list may run on past its line, so its
+                    # continuation lines are tracked like a flow list's.
+                    item = head[1:].strip(" \t")
+                    if item[:1] in ("'", '"'):
+                        scan = _OpenScan(item)
+                        is_open = scan.open
+                        item_depth = _indent(entry) if is_open else -1
             index += 1
         # Blank lines and comments at the end belong to no value. Inside a block scalar or
         # a quoted scalar a # line is text, so it stays.

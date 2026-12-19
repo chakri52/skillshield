@@ -25,6 +25,7 @@ from skillshield.frontmatter import (
     _KEY_LINE,
     _is_list_item,
     _OpenScan,
+    _quote_closes_ahead,
     declared_tools,
     parse_frontmatter,
     source_lines,
@@ -10128,6 +10129,8 @@ def _unrestricted_shell_lines(text: str) -> list[tuple[int, str]]:
     found = []
     scan: _OpenScan | None = None
     dash_depth: int | None = None  # set while the scan was started by a block-list item
+    lines = [line for _, line in source]
+    lookahead: dict[str, tuple[int, int]] = {}
     for index, (number, line) in enumerate(source):
         value = line.strip()
         if index == 0:
@@ -10135,7 +10138,13 @@ def _unrestricted_shell_lines(text: str) -> list[tuple[int, str]]:
             if header:
                 value = (header.group("value") or "").strip()
         if scan is not None and scan.open and dash_depth is not None:
-            if _is_list_item(line) and len(line) - len(line.lstrip(" \t")) == dash_depth:
+            if (
+                _is_list_item(line)
+                and len(line) - len(line.lstrip(" \t")) == dash_depth
+                # The reader takes a dash line as text of the item when its quote closes
+                # further on, so only a quote that never closes ends at the next item.
+                and not (scan.quote and _quote_closes_ahead(scan, lines, index, lookahead))
+            ):
                 scan = None  # the next item starts, so the unclosed one has ended
         if scan is not None and scan.open:
             # A line that starts inside a quote or list opened earlier is text of an item,

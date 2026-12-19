@@ -636,3 +636,41 @@ def test_sg036_flags_a_quoted_block_item_continued_below_its_key():
 def test_sg036_is_not_raised_by_a_quoted_item_that_only_contains_a_dash_bash_text():
     text = '---\nname: demo\nallowed-tools:\n  - "Read(a:*\n  - Bash\n  - )"\n---\nbody\n'
     assert "SG-036" not in _ids(text)
+
+
+# ── Round 4 ──
+
+
+def test_sg036_does_not_cite_a_dash_line_inside_a_quote_that_closes_further_on():
+    # The reader takes "- Bash" at the dash's indentation as text of the open quote because the
+    # quote closes on a later line, so the evidence must not cite it. Parsed: ['Bash', ...].
+    text = (
+        '---\nname: x\ndescription: y\nallowed-tools:\n  - "Ba\\\n  sh"\n'
+        '  - "Read(a:*\n  - Bash\n  - )"\n---\n'
+    )
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Bash", "Read(a:* - Bash - )"]
+    finding = _finding(text, "SG-036")
+    assert finding.line_numbers == [4]
+    assert finding.snippets == ["allowed-tools:"]
+
+
+def test_sg036_cites_only_the_real_item_after_a_dash_line_inside_a_closing_quote():
+    text = (
+        '---\nname: x\ndescription: y\nallowed-tools:\n  - "Read(a:*\n  - Bash\n  - )"\n  - Bash\n'
+        "---\n"
+    )
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Read(a:* - Bash - )", "Bash"]
+    assert _finding(text, "SG-036").line_numbers == [8]
+
+
+def test_sg036_does_not_cite_a_dash_line_inside_a_quote_that_closes_further_on_in_single_quotes():
+    text = "---\nname: x\ndescription: y\nallowed-tools:\n  - 'Read\n  - Bash\n  more'\n  - Bash\n---\n"
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Read - Bash more", "Bash"]
+    assert _finding(text, "SG-036").line_numbers == [8]
+
+
+# Guard: passes before and after the change (a quote that never closes keeps the recovery).
+def test_sg036_still_cites_the_dash_line_after_a_quote_that_never_closes():
+    text = '---\nname: x\ndescription: y\nallowed-tools:\n  - "oops\n  - Bash\n---\n'
+    assert parse_frontmatter(text).fields["allowed-tools"] == ["Bash"]
+    assert _finding(text, "SG-036").line_numbers == [6]

@@ -100,6 +100,25 @@ A scan exits 1 when a file is HIGH or CRITICAL, so it can fail a build as it is.
     path: skills
 ```
 
+To fail a pull request when a reviewed skill changes, run `skillshield lock skills` once and commit `skillshield.lock`. Then use this workflow:
+
+```yaml
+name: Verify skills
+on: pull_request
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: skillshield-hq/skillshield@v1
+        with:
+          mode: verify
+          path: skills
+          lock-file: skillshield.lock
+```
+
+Review changes to the lock file itself before merging. See [Running in CI](docs/ci.md#github-action) for the step outputs.
+
 From Python:
 
 ```python

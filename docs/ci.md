@@ -31,7 +31,9 @@ With the default `fail-on: high`, the step fails when any file is HIGH or CRITIC
 
 | Input | Default | What it does |
 |---|---|---|
-| `path` | `.` | Files or directories to scan, one per line. Directories are scanned recursively; `.git` and `node_modules` are skipped, and a virtual environment with `pyvenv.cfg` is skipped for text files. Compiled Python is scanned wherever it sits. |
+| `mode` | `scan` | Scan for findings or use `verify` to compare each path with a saved lock. |
+| `lock-file` | `skillshield.lock` | Lock file for verification, relative to the workspace unless absolute. |
+| `path` | `.` | Files or directories to scan or verify, one per line. Directories are scanned recursively; `.git` and `node_modules` are skipped, and a virtual environment with `pyvenv.cfg` is skipped for text files. Compiled Python is scanned wherever it sits. |
 | `fail-on` | `high` | Fail at this level or above: `critical`, `high`, `medium`, `low` or `none`. |
 | `min-severity` | `info` | Ignore findings below this severity. |
 | `sarif-file` | a temporary file | Where to write the SARIF report. |
@@ -39,6 +41,8 @@ With the default `fail-on: high`, the step fails when any file is HIGH or CRITIC
 
 | Output | What it holds |
 |---|---|
+| `changed` | In verify mode, `true` if anything changed, otherwise `false`. |
+| `changed-count` | Number of distinct new, missing or modified skills in verify mode. |
 | `risk-level` | The highest level found: `SAFE`, `LOW`, `MEDIUM`, `HIGH` or `CRITICAL`. |
 | `scanned` | The number of files scanned. |
 | `flagged` | The number of files with at least one finding. |
@@ -46,7 +50,9 @@ With the default `fail-on: high`, the step fails when any file is HIGH or CRITIC
 | `accepted` | The number of findings accepted in the ignore file. |
 | `sarif-file` | The path of the SARIF report. |
 
-The step exits with an error, whatever `fail-on` is set to, when a path does not exist or a file cannot be read. The action runs on Linux, macOS and Windows runners, and needs Python 3.10 or later, which GitHub-hosted runners already have.
+In `verify` mode the step checks the same paths as `skillshield verify`. Any change fails the step, even a risk level change with no file changes. The summary lists up to 50 skills and 50 files in total. Overlapping paths count each skill once. A missing or invalid lock or a path that cannot be verified fails the step without setting the change outputs. Scan thresholds, ignore files, scan outputs and SARIF apply only to `scan`.
+
+In scan mode the step exits with an error, whatever `fail-on` is set to, when a path does not exist or a file cannot be read. The action runs on Linux, macOS and Windows runners, and needs Python 3.10 or later, which GitHub-hosted runners already have.
 
 ## Show findings in GitHub code scanning
 

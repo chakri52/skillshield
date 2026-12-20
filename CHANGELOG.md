@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- The GitHub Action accepts `mode: verify` to fail a build when a reviewed skill changes. It lists changes in the job summary and reports `changed` and `changed-count` (#180, by @pear1-pea).
+
 ## [1.5.0] - 2026-12-13
 
 ### Upgrade notes

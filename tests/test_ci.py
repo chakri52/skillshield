@@ -702,3 +702,95 @@ def test_real_unreadable_directory_is_reported_by_the_action(tmp_path):
         assert "- `private`" in summary
     finally:
         private.chmod(0o755)
+
+
+def _lock_skills(tmp_path, *names, lock_file="skillshield.lock"):
+    from skillshield.lock import build_lock, write_lock
+
+    skills = [tmp_path / name for name in names]
+    for skill in skills:
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("Original")
+    lock = tmp_path / lock_file
+    write_lock(build_lock(skills, lock), lock)
+
+
+def test_verify_unchanged_skips_scan_options(tmp_path):
+    _lock_skills(tmp_path, "one")
+    sarif = tmp_path / "report.sarif"
+    env = _env(tmp_path, mode="verify", sarif_file=str(sarif), ignore_file="missing")
+    assert ci.run(env) == 0
+    assert _outputs(tmp_path)["changed"] == "false"
+    assert _outputs(tmp_path)["changed-count"] == "0"
+    assert not sarif.exists()
+
+
+def test_verify_counts_each_skill_once_and_lists_files(tmp_path):
+    _lock_skills(tmp_path, "one", "two", "other", lock_file="locks/review.lock")
+    (tmp_path / "one/SKILL.md").write_text("Updated")
+    (tmp_path / "one/new.txt").write_text("new")
+    (tmp_path / "two/SKILL.md").unlink()
+    (tmp_path / "other/SKILL.md").write_text("outside target")
+    (tmp_path / "three").mkdir()
+    (tmp_path / "three/SKILL.md").write_text("New")
+    env = _env(
+        tmp_path,
+        mode="verify",
+        paths="one\ntwo\nthree\none",
+        lock_file="locks/review.lock",
+        fail_on="none",
+    )
+    assert ci.run(env) == 1
+    assert _outputs(tmp_path)["changed"] == "true"
+    assert _outputs(tmp_path)["changed-count"] == "3"
+    summary = (tmp_path / "summary.md").read_text()
+    assert "other" not in summary
+    for name in ("one", "two", "three", "SKILL.md", "new.txt"):
+        assert name in summary
+
+
+def test_verify_bounds_lists_and_escapes_names(tmp_path, monkeypatch):
+    _lock_skills(tmp_path, "a`b", "second", "third")
+    for name in ("a`b", "second", "third"):
+        (tmp_path / name / "SKILL.md").write_text("Updated")
+    for name in ("1", "2", "3"):
+        (tmp_path / "a`b" / name).touch()
+    monkeypatch.setattr(ci, "MAX_FLAGGED_LISTED", 2)
+    assert ci.run(_env(tmp_path, mode="verify", paths=".\nsecond")) == 1
+    summary = (tmp_path / "summary.md").read_text()
+    assert "``a`b``" in summary
+    assert "third" not in summary
+    assert "and 1 more" in summary
+    assert "and 4 more file(s)" in summary
+    assert _outputs(tmp_path)["changed-count"] == "3"
+
+
+def test_verify_risk_change_without_file_changes(tmp_path):
+    _lock_skills(tmp_path, "one")
+    lock = tmp_path / "skillshield.lock"
+    lock.write_text(lock.read_text().replace('"SAFE"', '"HIGH"'))
+    assert ci.run(_env(tmp_path, mode="verify")) == 1
+    assert "HIGH" in (tmp_path / "summary.md").read_text()
+
+
+@pytest.mark.parametrize("contents", [None, "invalid"])
+def test_verify_lock_error_is_not_a_clean_result(tmp_path, contents, capsys):
+    if contents:
+        (tmp_path / "skillshield.lock").write_text(contents)
+    assert ci.run(_env(tmp_path, mode="verify")) == 2
+    assert "::error::" in capsys.readouterr().out
+    assert "skillshield.lock" in (tmp_path / "summary.md").read_text()
+    assert not (tmp_path / "output.txt").exists()
+
+
+def test_unknown_mode_is_an_error(tmp_path):
+    assert ci.run(_env(tmp_path, mode="verfy")) == 2
+
+
+def test_verify_counts_files_under_omitted_skills(tmp_path, monkeypatch):
+    _lock_skills(tmp_path, "one", "two")
+    (tmp_path / "one/SKILL.md").unlink()
+    (tmp_path / "two/SKILL.md").write_text("Updated")
+    monkeypatch.setattr(ci, "MAX_FLAGGED_LISTED", 1)
+    assert ci.run(_env(tmp_path, mode="verify")) == 1
+    assert "and 1 more file(s)" in (tmp_path / "summary.md").read_text()

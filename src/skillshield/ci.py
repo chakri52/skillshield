@@ -1,11 +1,13 @@
 """
-Run a SkillShield scan in CI and report the result.
+Scan or verify skills in CI and report the result.
 
 This is what the SkillShield GitHub Action runs. It can also be used from any
 CI system with ``python -m skillshield.ci``. Settings come from environment
 variables, so CI inputs never have to be pasted into a shell command:
 
-    SKILLSHIELD_PATHS         Files or directories to scan, one per line (default ".")
+    SKILLSHIELD_MODE          scan (default) or verify
+    SKILLSHIELD_LOCK_FILE     Lock file to verify against (default "skillshield.lock")
+    SKILLSHIELD_PATHS         Targets, one per line (default ".")
     SKILLSHIELD_FAIL_ON       Fail at this risk level or above:
                               critical, high, medium, low or none (default "high")
     SKILLSHIELD_MIN_SEVERITY  Ignore findings below this severity (default "info")
@@ -18,7 +20,7 @@ variables, so CI inputs never have to be pasted into a shell command:
 When running in GitHub Actions it also writes a job summary
 (GITHUB_STEP_SUMMARY) and step outputs (GITHUB_OUTPUT).
 
-Exit codes: 0 pass, 1 a skill is at or above the fail-on level, 2 a path does
+Exit codes: 0 pass, 1 a skill changed or reached the fail-on level, 2 a path does
 not exist, a file could not be read, or a setting is invalid.
 """
 
@@ -459,15 +461,26 @@ def _write(path: str | None, text: str, mode: str = "w") -> None:
 def read_settings(env: dict[str, str]) -> dict:
     """Read and check the settings from environment variables."""
     paths = [p.strip() for p in env.get("SKILLSHIELD_PATHS", ".").splitlines() if p.strip()]
+    workspace = env.get("SKILLSHIELD_WORKSPACE") or env.get("GITHUB_WORKSPACE") or os.getcwd()
+    mode = env.get("SKILLSHIELD_MODE", "").strip().lower() or "scan"
+    if mode not in ("scan", "verify"):
+        raise SettingError(f"mode must be scan or verify; got {mode!r}")
+    if mode == "verify":
+        return {
+            "mode": mode,
+            "paths": paths or ["."],
+            "workspace": Path(workspace),
+            "lock_file": env.get("SKILLSHIELD_LOCK_FILE", "").strip() or "skillshield.lock",
+        }
     fail_on_raw = env.get("SKILLSHIELD_FAIL_ON", "high").strip().lower() or "high"
     if fail_on_raw not in FAIL_ON:
         raise SettingError(f"fail-on must be one of {', '.join(FAIL_ON)}; got {fail_on_raw!r}")
     sev_raw = env.get("SKILLSHIELD_MIN_SEVERITY", "info").strip().lower() or "info"
     if sev_raw not in SEVERITIES:
         raise SettingError(f"min-severity must be one of {', '.join(SEVERITIES)}; got {sev_raw!r}")
-    workspace = env.get("SKILLSHIELD_WORKSPACE") or env.get("GITHUB_WORKSPACE") or os.getcwd()
     return {
         "paths": paths or ["."],
+        "mode": mode,
         "fail_on": FAIL_ON[fail_on_raw],
         "min_severity": SEVERITIES[sev_raw],
         "sarif_file": env.get("SKILLSHIELD_SARIF_FILE", "").strip() or None,
@@ -476,13 +489,79 @@ def read_settings(env: dict[str, str]) -> dict:
     }
 
 
+def _run_verify(env: dict[str, str], paths: list[str], workspace: Path, lock_file: str) -> int:
+    from skillshield.lock import LockError, verify
+
+    # Use the lock's spelling of each skill so overlapping paths count it once.
+    changes: dict[str, str] = {}
+    details: dict[str, dict] = {}
+    errors = []
+    for path in dict.fromkeys(paths):
+        try:
+            report = verify(workspace / path, workspace / lock_file)
+            if "skills" not in report:
+                raise LockError(f"{lock_file} is not a skill lock")
+        except (LockError, OSError) as exc:
+            errors.append(str(exc))
+            continue
+        for name in report["new_skills"]:
+            changes[name] = "New"
+        for name in report["missing_skills"]:
+            changes[name] = "Missing"
+        for name, diff in report["skills"].items():
+            changes[name] = "Changed"
+            details[name] = diff
+
+    count = len(changes)
+    exit_code = 2 if errors else int(bool(count))
+    verdict = {0: "Passed", 1: "Failed", 2: "Error"}[exit_code]
+    lines = [f"## SkillShield verify: {verdict}", "", f"{count} changed skill(s).", ""]
+    # Bound the files across the whole summary, not once per skill.
+    listed_files = omitted_files = 0
+    for index, name in enumerate(sorted(changes)):
+        shown = index < MAX_FLAGGED_LISTED
+        if shown:
+            lines.append(f"- {changes[name]} skill {_md_code(name)}")
+        if name not in details:
+            continue
+        diff = details[name]
+        risk = diff["risk_level"]
+        if shown and risk["locked"] != risk["current"]:
+            lines.append(f"  - Risk: {_md_code(risk['locked'])} → {_md_code(risk['current'])}")
+        for kind in ("added", "removed", "changed"):
+            files = diff[kind]
+            visible = files[: MAX_FLAGGED_LISTED - listed_files] if shown else []
+            for file in visible:
+                lines.append(f"  - {kind.title()} {_md_code(file)}")
+            listed_files += len(visible)
+            omitted_files += len(files) - len(visible)
+    if count > MAX_FLAGGED_LISTED:
+        lines.append(f"- ... and {count - MAX_FLAGGED_LISTED} more skill(s), not listed here")
+    if omitted_files:
+        lines.append(f"- ... and {omitted_files} more file(s), not listed here")
+    for error in errors[:MAX_ERRORS_LISTED]:
+        lines.append(f"- Could not verify: {_md_code(error)}")
+        print(f"::error::SkillShield: {_command_data(error)}")
+    if len(errors) > MAX_ERRORS_LISTED:
+        lines.append(f"- ... and {len(errors) - MAX_ERRORS_LISTED} more errors, not listed here")
+    _write(env.get("GITHUB_STEP_SUMMARY"), "\n".join(lines) + "\n", "a")
+    print(f"SkillShield verify: {verdict}. {count} changed skill(s).")
+    if not errors:
+        outputs = f"changed={str(bool(count)).lower()}\nchanged-count={count}\n"
+        _write(env.get("GITHUB_OUTPUT"), outputs, "a")
+    return exit_code
+
+
 def run(env: dict[str, str]) -> int:
-    """Run a scan with the given environment and return the exit code."""
+    """Scan or verify with the given environment and return the exit code."""
     try:
         s = read_settings(env)
     except SettingError as e:
         print(f"::error::SkillShield: {e}")
         return 2
+
+    if s["mode"] == "verify":
+        return _run_verify(env, s["paths"], s["workspace"], s["lock_file"])
 
     from skillshield.ignore import IgnoreFileError, find_default, load
 

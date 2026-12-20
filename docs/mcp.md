@@ -45,6 +45,32 @@ A server that declares `sampling` or `elicitation` and also has a tool that touc
 or the network is LOW (SG-107). The capability on its own, or next to a tool that does
 not touch files or the network, is not.
 
+## Check for changes after review
+
+Save the listing you reviewed, then compare a fresh listing from the same server with it.
+Use a separate lock file for each server. Each `lock` command replaces its output file.
+
+```bash
+skillshield lock reviewed.json -o calculator.lock
+skillshield verify current.json --lock calculator.lock
+skillshield verify current.json --lock calculator.lock --format json
+```
+
+The lock lists tool names and stores SHA-256 fingerprints of their descriptions and
+input schemas. Reordering tools or JSON object keys makes no difference. The comparison
+covers these three fields only. Other server details, such as the URL and authentication
+settings, are outside the lock. Neither command contacts the server.
+
+A new tool or a changed description is HIGH. A removed tool or a change to the input
+schema alone is MEDIUM. Renaming a tool removes the old name and adds the new one.
+The JSON report lists each difference under `tools`, keyed by name, with its `change`,
+`severity` and, for a changed tool, the `parts` that changed.
+
+Verification exits 0 for no changes, 1 for any change and 2 if the listing or lock
+cannot be read or validated. Tool names must be unique. A reply with an empty
+`tools` array can show that every tool was removed. A reply with only prompts or
+resources cannot.
+
 ## Several servers scanned together
 
 MCP tool names have no namespace, so when an agent loads several servers, two can offer a

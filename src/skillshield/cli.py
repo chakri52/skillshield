@@ -627,6 +627,7 @@ def cmd_lock(args) -> int:
     from skillshield.lock import (
         LockError,
         build_lock,
+        build_tool_lock,
         diff_lock_domains,
         find_skills,
         read_lock,
@@ -644,6 +645,13 @@ def cmd_lock(args) -> int:
         if not lock_file.name or lock_file.is_dir():
             print(f"Error: --output {args.output} must be a file path, not a directory")
             return 2
+        if stat.S_ISREG(target_mode) and not args.folder:
+            if lock_file.exists() and target.samefile(lock_file):
+                raise LockError("the lock file must not overwrite the tool listing")
+            new_lock = build_tool_lock(target)
+            write_lock(new_lock, lock_file)
+            print(f"Locked {len(new_lock['tools'])} tool(s) in {_shown(args.output)}")
+            return 0
         if not stat.S_ISDIR(target_mode):
             skills = []
         elif args.folder:
@@ -666,7 +674,7 @@ def cmd_lock(args) -> int:
         domain_changes = diff_lock_domains(previous, new_lock)
         write_lock(new_lock, lock_file)
     except (LockError, OSError) as exc:
-        print(f"Error: {exc}")
+        print(f"Error: {_shown(str(exc))}")
         return 2
     from skillshield.rules import _escape_control_characters as shown
 
@@ -691,6 +699,16 @@ def _shown(name: str) -> str:
 
 
 def _print_verify(report: dict, lock_file: str) -> None:
+    if "tools" in report:
+        for name, change in report["tools"].items():
+            parts = ["input schema" if p == "inputSchema" else p for p in change.get("parts", [])]
+            detail = f" ({' and '.join(parts)})" if parts else ""
+            print(f"{change['severity']}  {change['change']} tool {_shown(name)}{detail}")
+        if report["changed"]:
+            print(f"Changed since {_shown(lock_file)}: {len(report['tools'])} tool(s)")
+        else:
+            print(f"No changes since {_shown(lock_file)}")
+        return
     risk_changed = False
     for key, changes in report["skills"].items():
         print(_shown(key))
@@ -875,16 +893,19 @@ Examples:
     # lock
     p_lock = sub.add_parser(
         "lock",
-        help="Record a hash of every file in each skill",
+        help="Record hashes for skills or a saved MCP tool listing",
         description=(
             "Record a SHA-256 hash of every file in each skill under TARGET, so later "
             "changes can be detected. A skill is a directory with a SKILL.md; if TARGET "
             "has one itself, TARGET is the skill. With --folder, TARGET is locked as one "
             "unit whether or not it holds a SKILL.md, such as an agent folder with only "
-            "CLAUDE.md or AGENTS.md."
+            "CLAUDE.md or AGENTS.md. For a saved MCP listing, record each tool name, "
+            "description and input schema by fingerprint."
         ),
     )
-    p_lock.add_argument("target", help="A skill directory, or a directory of skills")
+    p_lock.add_argument(
+        "target", help="A skill directory, a directory of skills or a saved MCP tool listing"
+    )
     p_lock.add_argument(
         "--output",
         "-o",
@@ -901,15 +922,17 @@ Examples:
     # verify
     p_verify = sub.add_parser(
         "verify",
-        help="Report files added, removed or changed since the skills were locked",
+        help="Report files or MCP tools added, removed or changed since locking",
         description=(
-            "Hash the skills under TARGET again and compare them with the lock file. "
+            "Compare the skills or saved MCP tool listing at TARGET with the lock file. "
             "Exits 0 when nothing changed, 1 when something did, and 2 when it cannot "
             "verify: the lock file is missing, unreadable or unsupported, or the target "
             "or a skill cannot be read."
         ),
     )
-    p_verify.add_argument("target", help="A skill directory, or a directory of skills")
+    p_verify.add_argument(
+        "target", help="A skill directory, a directory of skills or a saved MCP tool listing"
+    )
     p_verify.add_argument(
         "--lock",
         default=DEFAULT_LOCK_FILE,

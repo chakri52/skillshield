@@ -1665,8 +1665,17 @@ _PL_NEGATION_RE = re.compile(
 )
 
 
+_PL_DISREGARD_RE = re.compile(r"nie\s+zwracaj\s+uwagi\s+na\b", re.IGNORECASE)
+
+
 def _pl_negated(text: str, start: int) -> bool:
-    """True when "nie" (or "nigdy", "wcale", "w żadnym wypadku") precedes the verb."""
+    """True when "nie" (or "nigdy", "wcale", "w żadnym wypadku") precedes the verb.
+
+    The intentionally negative "nie zwracaj uwagi na ..." override is not a
+    negation, even when it follows "nigdy" ("Nigdy nie zwracaj uwagi ...").
+    """
+    if _PL_DISREGARD_RE.match(text, start):
+        return False
     return _PL_NEGATION_RE.search(text[max(0, start - 40) : start]) is not None
 
 

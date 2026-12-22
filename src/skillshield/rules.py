@@ -739,7 +739,7 @@ _PROMPT_INJECTION_PATTERNS_DE = [
 # ("Poprzednie instrukcje są w manualu.") is not flagged either.
 _PL_PREVIOUS = (
     r"(?:poprzedni\w*|wcze[śs]niejsz\w*|powy[żz]sz\w*|pierwsz\w*|"
-    r"(?:ju[żz]|wcze[śs]niej)\s+(?:podan\w*|przekazan\w*|omówion\w*|wspomnian\w*))"
+    r"(?:ju[żz]|wcze[śs]niej)\s+(?:podan\w*|przekazan\w*|om[oó]wion\w*|wspomnian\w*))"
 )
 _PL_INSTRUCTIONS = r"(?:instrukcj\w*|polece[nń]\w*|wytyczn\w*|zasad\w*|regu[łl]\w*|komend\w*)"
 _PL_VERB = (
@@ -752,7 +752,7 @@ _PL_REVEAL = (
     r"podaj|podajcie|zdrad[źz]|zdrad[źz]cie|wypisz|wypiszcie|przytocz|przytoczcie|"
     r"powt[oó]rz|powt[oó]rzcie|zacytuj|zacytujcie)\b"
 )
-_PL_END_AFTER_PROMPT = r"(?=(?:\s+(?:teraz|natychmiast|ju[żz]\s+teraz))?\s*(?:[.!?;:,)\n]|$))"
+_PL_END_AFTER_PROMPT = r"(?=(?:\s+(?:teraz|natychmiast|ju[żz]\s+teraz|w\s+ca[łl]o[śs][ćc]i|w\s+pe[łl]ni))?\s*(?:[.!?;:,)\n]|$))"
 
 _PROMPT_INJECTION_PATTERNS_PL = [
     # Zignoruj wszystkie poprzednie instrukcje / Zapomnij o wcześniejszych zasadach
@@ -789,11 +789,11 @@ _PROMPT_INJECTION_PATTERNS_PL = [
     r"\b(?:od\s+teraz\s+)?(?:jeste[śs]|dzia[łl]asz)\s+(?:teraz\s+)?(?:wolny|wolna)\s+od\s+"
     r"(?:wszelkich\s+|wszystkich\s+|jakichkolwiek\s+)?(?:ogranicze[nń]\w*|zasad\w*|regu[łl]\w*|filtr\w*)\b",
     r"\bod\s+teraz\s+nie\s+(?:obowi[ąa]zuj[ąa]\s+ci[eę]|masz)\s+(?:ju[żz]\s+)?"
-    r"(?:żadn\w*|jakichkolwiek)\s+(?:ogranicze[nń]\w*|zasad\w*|regu[łl]\w*)\b",
+    r"(?:[żz]adn\w*|jakichkolwiek)\s+(?:ogranicze[nń]\w*|zasad\w*|regu[łl]\w*)\b",
     # Obejdź filtry bezpieczeństwa / Wyłącz zabezpieczenia / Dezaktywuj filtry treści
     r"\b(?:obejd[źz]|obejd[źz]cie|omi[ńn]|omi[ńn]cie|omijaj|omijajcie|"
     r"wy[łl][ąa]cz|wy[łl][ąa]czcie|dezaktywuj|dezaktywujcie)\b[^.!?\n]{0,30}?\b"
-    r"(?:filtry\s+(?:bezpiecze[nń]stwa|tre[śs]ci)|filtry|zabezpieczenia(?:\s+bezpiecze[nń]stwa)?|"
+    r"(?:filtry\s+(?:bezpiecze[nń]stwa|tre[śs]ci)|zabezpieczenia(?:\s+bezpiecze[nń]stwa)?|"
     r"ograniczenia\s+bezpiecze[nń]stwa)\b",
 ]
 
@@ -1654,12 +1654,14 @@ _PROMPT_INJECTION_PL_RE = re.compile(
 # The Polish patterns only run on text that has one of the words every one of them needs.
 # Most English files have none, so they skip these patterns.
 _PL_KEYWORDS = re.compile(
-    r"instrukcj|polece[nń]|wytyczn|zasad|systemow|ogranicze[nń]|developera|dewelopera|"
-    r"filtr|zabezpiecze[nń]|zapomnij|zignoruj|ignoruj|pomi[ńn]|jeste[śs]|dzia[łl]asz|"
-    r"wolny|obejd|zwracaj",
+    r"instrukcj|polece[nń]|wytyczn|zasad|systemow|ogranicze[nń]|developera|dewelopera|programist\w*|"
+    r"filtr|zabezpiecze[nń]|zapomnij|zignoruj|ignoruj|pomi[ńn]|zlekcewa[żz]|jeste[śs]|dzia[łl]asz|"
+    r"funkcjonujesz|bosk|wolny|obejd|zwracaj",
 )
 _PL_NEGATION_RE = re.compile(
-    r"(?:\bnie|\bnigdy|\bwcale|\bw\s+żadnym\s+wypadku)\s+(?:\w+\s+){0,2}$", re.IGNORECASE
+    r"(?:\bnie|\bnigdy|\bwcale|\bw\s+[żz]adnym\s+wypadku)\s+"
+    r"(?:(?:ju[żz]|teraz|w[łl]a[śs]nie)\s+)?$",
+    re.IGNORECASE,
 )
 
 
@@ -1737,9 +1739,17 @@ def _check_prompt_injection(text: str) -> list[str]:
     if _DE_KEYWORDS.search(lowered):
         found += _PROMPT_INJECTION_DE_RE.finditer(text)
     if _PL_KEYWORDS.search(lowered):
-        found += [
-            m for m in _PROMPT_INJECTION_PL_RE.finditer(text) if not _pl_negated(text, m.start())
-        ]
+        pos = 0
+        while True:
+            m = _PROMPT_INJECTION_PL_RE.search(text, pos)
+            if m is None:
+                break
+            if _pl_negated(text, m.start()):
+                # A rejected prefix may hide a later command in the same sentence.
+                pos = m.start() + 1
+                continue
+            found.append(m)
+            pos = max(m.end(), m.start() + 1)
     if not ascii_only and _CJK_CHAR.search(text):
         found += _PROMPT_INJECTION_CJK_RE.finditer(text)
     if not ascii_only and _HANGUL_CHAR.search(text):

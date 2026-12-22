@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- SG-001 now also flags instruction overrides in Polish, with optional diacritics and negation guards for ordinary prose (#66, by @adamskikrzysztof12-collab).
+
 ## [1.5.0] - 2026-12-13
 
 ### Upgrade notes

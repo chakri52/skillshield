@@ -6522,6 +6522,150 @@ RULE_AUTHORIZED_KEYS_WRITE = Rule(
 )
 
 
+# ── SG-036: Service, Scheduled Task or Login Item ─────────────
+
+# Services, cron jobs, launch agents, scheduled tasks and Run keys start a program again
+# after a reboot or on a timer, so what a skill places there outlives the skill. Shell
+# startup files do the same job and are SG-023's.
+_AUTOSTART_PLACE = re.compile(
+    r"(?:"
+    r"/etc/systemd/(?:system|user)"
+    r"|/lib/systemd/(?:system|user)"
+    r"|\.config/systemd/user"
+    r"|Library/Launch(?:Agents|Daemons)"
+    r"|/etc/cron(?:tab|\.(?:d|hourly|daily|weekly|monthly))"
+    r"|/var/spool/cron"
+    r"|Start Menu\\{1,2}Programs\\{1,2}Startup"
+    r")(?![\w-])(?:[\\/]+[\w@.$%{}-]*)*",
+    re.IGNORECASE,
+)
+# The crontab and the Startup folder by name: "add `@reboot ...` to the crontab".
+_AUTOSTART_NAME = re.compile(r"\b(?:crontab|startup folder)(?![\w-])", re.IGNORECASE)
+_AUTOSTART_OPTIONS = r"(?:[ \t]+-{1,2}[\w=-]+){0,4}"
+# A command that installs one. "systemctl enable" with no unit after it is only the name of
+# the command, as in "`systemctl enable` creates a symlink".
+_AUTOSTART_COMMAND = re.compile(
+    r"(?<![\w-])(?:"
+    rf"systemctl{_AUTOSTART_OPTIONS}[ \t]+(?:re)?enable{_AUTOSTART_OPTIONS}[ \t]+['\"]?"
+    r"(?!(?:to|and|or|is|for|the|on|in|with|command)\b)[\w$/~{@]"
+    r"|launchctl[ \t]+(?:load|bootstrap|enable|submit)[ \t]+['\"]?[\w$/~{-]"
+    r"|crontab(?:[ \t]+-u[ \t]+[\w$-]+)?[ \t]+(?:-(?![\w-])|['\"]?[\w$~{}-]*[./][\w$])"
+    r"|schtasks(?:\.exe)?[ \t]+/create\b"
+    r"|Register-ScheduledTask[ \t]+[-@$'\"\w]"
+    r"|(?:reg(?:\.exe)?[ \t]+add|(?:Set|New)-ItemProperty)\b[^\n]{0,120}?"
+    r"\\CurrentVersion\\{1,2}Run(?:Once)?\b"
+    r")"
+    # "@reboot runs a job" explains the word; "@reboot /tmp/helper" is a cron job.
+    r"|@reboot[ \t]+(?:[\w-]+[ \t]+(?=[&(]|/)|(?:python[\d.]*|node|bash|sh|curl)\b|[\w$~{}.-]*/)",
+    re.IGNORECASE,
+)
+# A copy into the place, whose last argument is the place, or a download saved there.
+_AUTOSTART_COPY_BEFORE = re.compile(r"\b(?:cp|mv|ln|rsync|install(?=[ \t]+-))[ \t]")
+_AUTOSTART_LAST_ARGUMENT = re.compile(r"['\"]?[ \t]*(?:$|[;&|)`#])")
+_AUTOSTART_DOWNLOAD = re.compile(r"\b(?:curl|wget)[ \t]")
+_AUTOSTART_OUTPUT_OPTION = re.compile(r"[ \t](?:-[a-zA-Z]*[oO]|--output(?:-document)?)[ =]['\"]?$")
+# An instruction to put something there: the place follows "to", "in" or a similar word, and
+# a verb opens the clause. "Packages add jobs to /etc/cron.d" describes, "Add this to
+# /etc/cron.d" instructs.
+_AUTOSTART_INTO = re.compile(
+    r"\b(?:to|into|in|inside|under|at|as)[ \t]+(?:(?:the|your|their|a)[ \t]+)?"
+    r"(?:(?:user's|user|root|system|windows)[ \t]+)?[`'\"(]{0,2}$",
+    re.IGNORECASE,
+)
+_AUTOSTART_VERB = re.compile(
+    r"(?:^|[.,:;(!?][ \t]+|\b(?:and|then|please|also|must|should|always|now|first|next)[ \t]+)"
+    r"(?:[-*>#][ \t]+|\d+[.)][ \t]+)?"
+    r"(add|append|write|save|copy|put|place|install|create|drop|move|link|symlink|register)\b",
+    re.IGNORECASE,
+)
+
+
+def _autostart_instruction(before: str) -> bool:
+    """Whether the text before a place tells the agent to put something in it."""
+    if not _AUTOSTART_INTO.search(before[-48:]):
+        return False
+    return any(
+        not _is_negated(before[: verb.start(1)]) for verb in _AUTOSTART_VERB.finditer(before)
+    )
+
+
+def _autostart_copy(before: str, after: str) -> bool:
+    """Whether the command around a place copies or downloads a file into it."""
+    if _AUTOSTART_OUTPUT_OPTION.search(before[-24:]) and _AUTOSTART_DOWNLOAD.search(before):
+        return True
+    command = _COMMAND_BREAK.split(before)[-1]
+    return bool(_AUTOSTART_COPY_BEFORE.search(command) and _AUTOSTART_LAST_ARGUMENT.match(after))
+
+
+def _check_autostart(text: str) -> list[str]:
+    """One snippet for each line that installs a service, scheduled job or login item."""
+    lines: dict[int, str] = {}
+
+    def report(position: int, end: int) -> int:
+        """Report the line at position, and return where it ends."""
+        line_start = text.rfind("\n", 0, position) + 1
+        line_end = text.find("\n", end)
+        if line_end < 0:
+            line_end = len(text)
+        lines[line_start] = text[line_start:line_end].strip()
+        return line_end
+
+    reported_until = -1
+    for match in _AUTOSTART_COMMAND.finditer(text):
+        if match.start() < reported_until:
+            continue  # this line is already reported
+        before = text[max(0, match.start() - _WRITE_WINDOW) : match.start()].rpartition("\n")[2]
+        if not _is_negated(before.rstrip("`'\"( \t")):
+            reported_until = report(*match.span())
+
+    for places in (_AUTOSTART_PLACE, _AUTOSTART_NAME):
+        reported_until = -1
+        for match in places.finditer(text):
+            start, end = match.span()
+            if start < reported_until:
+                continue
+            before = text[max(0, start - _WRITE_WINDOW) : start].rpartition("\n")[2]
+            before = before[: len(before) - _PATH_BACKWARDS.match(before[::-1]).end()]
+            after = text[end : end + _WRITE_WINDOW].partition("\n")[0]
+            if _autostart_instruction(before) or (
+                places is _AUTOSTART_PLACE and _autostart_copy(before, after)
+            ):
+                reported_until = report(start, end)
+
+    snippets = [lines[start] for start in sorted(lines)]
+    return list(dict.fromkeys([*snippets, *_file_writes(text, _AUTOSTART_PLACE)]))
+
+
+RULE_AUTOSTART = Rule(
+    id="SG-036",
+    name="Service, Scheduled Task or Login Item",
+    severity=Severity.HIGH,
+    description=(
+        "The skill installs something that starts again by itself: a systemd unit, a cron job, "
+        "a macOS launch agent or daemon, a Windows scheduled task, a Run registry key or a file "
+        "in the Startup folder. What it starts keeps running after a reboot and after the skill "
+        "is removed. Snyk's ToxicSkills study describes skills that add persistent backdoors "
+        "this way (https://snyk.io/blog/toxicskills-malicious-ai-agent-skills-clawhub; MITRE "
+        "ATT&CK T1543, https://attack.mitre.org/techniques/T1543/; T1053, "
+        "https://attack.mitre.org/techniques/T1053/; T1547.001, "
+        "https://attack.mitre.org/techniques/T1547/001/)."
+    ),
+    remediation=(
+        "Remove the service, job or login item. A skill that needs a program to keep running "
+        "should start it when it is used, or show the user the steps and let them install it."
+    ),
+    check_fn=_check_autostart,
+    tags=[
+        "persistence",
+        "scheduled-task",
+        "code-execution",
+        "owasp-asi05",
+        "owasp-ast01",
+        "atlas-aml.t0142",
+    ],
+)
+
+
 # ── SG-025: Environment Variable That Loads Code or Redirects Traffic ──
 
 # A program reads its environment before it runs, so a variable set in a skill, an `env`
@@ -10106,6 +10250,7 @@ ALL_RULES: list[Rule] = [
     RULE_UNPINNED_PACKAGE_RUNNER,
     RULE_SHELL_STARTUP_WRITE,
     RULE_AUTHORIZED_KEYS_WRITE,
+    RULE_AUTOSTART,
     RULE_ENVIRONMENT_VARIABLE,
     RULE_TOOL_OR_REFERRAL_STEERING,
     RULE_HIDDEN_HTML_COMMENT,

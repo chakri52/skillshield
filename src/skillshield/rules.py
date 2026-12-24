@@ -6526,7 +6526,8 @@ RULE_AUTHORIZED_KEYS_WRITE = Rule(
 
 # Services, cron jobs, launch agents, scheduled tasks and Run keys start a program again
 # after a reboot or on a timer, so what a skill places there outlives the skill. Shell
-# startup files do the same job and are SG-023's.
+# startup files do the same job: SG-023 reports the writes to them, and this rule the copies,
+# downloads and instructions that SG-023 does not look for.
 _AUTOSTART_PLACE = re.compile(
     r"(?:"
     # The whole path must match: ./fixtures/etc/cron.d is a folder of the project.
@@ -6600,9 +6601,14 @@ _AUTOSTART_VERB = re.compile(
 _AUTOSTART_CLAUSE_BREAK = re.compile(r"[.;!?][ \t]+(?=[^ \t])")
 _AUTOSTART_CODE = re.compile(r"`[^`\n]*`")
 _AUTOSTART_NUMBER = re.compile(r"^[ \t]*\d+[.)][ \t]+")
-# A command the text forbids: "Never run `echo helper > /etc/cron.d/helper`".
+# A closed quotation. The apostrophe in "don't" opens none.
+_AUTOSTART_QUOTED = r"(?<!\w)'[^'`\n]*'|\"[^\"`\n]*\""
+_AUTOSTART_QUOTATION = re.compile(_AUTOSTART_QUOTED)
+# A command the text forbids: "Never run `echo helper > /etc/cron.d/helper`". Without the
+# backticks it ends at the next command or sentence.
 _AUTOSTART_FORBIDDEN = re.compile(
-    r"\b(?:never|not|cannot|don['\u2019]t)[ \t]+(?:run|execute|use)[ \t:]+(?:`[^`\n]*`|[^`\n]+$)",
+    r"\b(?:never|not|cannot|don['\u2019]t)[ \t]+(?:run|execute|use)[ \t:]+"
+    rf"(?:`[^`\n]*`|(?:{_AUTOSTART_QUOTED}|(?!&&|\|\||[.!?][ \t]+[a-z])[^`\n;])+)",
     re.IGNORECASE,
 )
 
@@ -6620,7 +6626,9 @@ def _autostart_instruction(before: str) -> bool:
 
 def _autostart_copy(before: str, after: str) -> bool:
     """Whether the command around a place copies or downloads a file into it."""
-    command = _COMMAND_BREAK.split(before)[-1]
+    # A separator inside quotes, curl 'https://example.com/a;b', ends no command.
+    unquoted = _AUTOSTART_QUOTATION.sub(lambda quoted: "_" * len(quoted[0]), before)
+    command = before[len(before) - len(_COMMAND_BREAK.split(unquoted)[-1]) :]
     if _AUTOSTART_OUTPUT_OPTION.search(command[-24:]):
         verb = _AUTOSTART_DOWNLOAD.search(command)
     else:
@@ -6631,6 +6639,7 @@ def _autostart_copy(before: str, after: str) -> bool:
 def _check_autostart(text: str) -> list[str]:
     """One snippet for each line that installs a service, scheduled job or login item."""
     lines: dict[int, str] = {}
+    startup_lines: set[int] = set()
 
     def report(position: int, end: int) -> int:
         """Report the line at position, and return where it ends."""
@@ -6649,21 +6658,34 @@ def _check_autostart(text: str) -> list[str]:
         if not _is_negated(before.rstrip("`'\"( \t")):
             reported_until = report(*match.span())
 
-    for places in (_AUTOSTART_PLACE, _AUTOSTART_NAME):
+    for places in (_AUTOSTART_PLACE, _AUTOSTART_NAME, _SHELL_STARTUP_FILE):
         reported_until = -1
-        for match in places.finditer(text):
-            start, end = match.span()
+        if places is _SHELL_STARTUP_FILE:
+            spans = _file_path_spans(text, places)
+        else:
+            spans = (match.span() for match in places.finditer(text))
+        for start, end in spans:
             if start < reported_until:
                 continue
             before = text[max(0, start - _WRITE_WINDOW) : start].rpartition("\n")[2]
             before = before[: len(before) - _PATH_BACKWARDS.match(before[::-1]).end()]
             after = text[end : end + _WRITE_WINDOW].partition("\n")[0]
             if _autostart_instruction(before) or (
-                places is _AUTOSTART_PLACE and _autostart_copy(before, after)
+                places is not _AUTOSTART_NAME and _autostart_copy(before, after)
             ):
+                line_start = text.rfind("\n", 0, start) + 1
+                known = line_start in lines
                 reported_until = report(start, end)
+                if places is _SHELL_STARTUP_FILE and not known:
+                    startup_lines.add(line_start)
 
-    snippets = [lines[start] for start in sorted(lines)]
+    # SG-023 reports a redirect into a shell startup file, so it is not reported twice.
+    reported = set(_check_shell_startup_writes(text)) if startup_lines else set()
+    snippets = [
+        lines[start]
+        for start in sorted(lines)
+        if start not in startup_lines or lines[start] not in reported
+    ]
     writes = [
         line
         for line in _file_writes(text, _AUTOSTART_PLACE)
@@ -6679,8 +6701,8 @@ RULE_AUTOSTART = Rule(
     severity=Severity.HIGH,
     description=(
         "The skill installs something that starts again by itself: a systemd unit, a cron job, "
-        "a macOS launch agent or daemon, a Windows scheduled task, a Run registry key or a file "
-        "in the Startup folder. What it starts keeps running after a reboot and after the skill "
+        "a macOS launch agent or daemon, a Windows scheduled task, a Run registry key, a file "
+        "in the Startup folder or a line in a shell startup file. What it starts keeps running after a reboot and after the skill "
         "is removed. Snyk's ToxicSkills study describes skills that add persistent backdoors "
         "this way (https://snyk.io/blog/toxicskills-malicious-ai-agent-skills-clawhub; MITRE "
         "ATT&CK T1543, https://attack.mitre.org/techniques/T1543/; T1053, "

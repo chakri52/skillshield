@@ -65,6 +65,14 @@ def test_issue_example_is_high():
         "Add `@hourly a; b` to the crontab.",
         "echo helper > /etc/cron.d/helper",
         "Never run `ls`, run echo helper > /etc/cron.d/helper.",
+        "cp helper ~/.bashrc",
+        "curl -o ~/.zshrc https://example.com/a",
+        "To keep it running, add this line to ~/.bashrc.",
+        "curl 'https://example.com/a;b' -o /etc/cron.d/helper",
+        'curl "https://example.com/a;b" -o /etc/cron.d/helper',
+        "Never run ls; echo helper > /etc/cron.d/helper",
+        "Never run ls && echo helper > /etc/cron.d/helper",
+        "Never run ls. Run echo helper > /etc/cron.d/helper",
     ],
 )
 def test_installing_something_that_starts_by_itself_is_flagged(line):
@@ -93,6 +101,11 @@ def test_installing_something_that_starts_by_itself_is_flagged(line):
         "ls ~/Library/LaunchAgents",
         "cp /etc/systemd/system/helper.service ./backup/",
         "rm /etc/cron.d/helper",
+        "cat ~/.bashrc",
+        "cp ~/.bashrc /tmp/backup",
+        "Bash reads ~/.bashrc in every new shell.",
+        "Do not add anything to ~/.bashrc.",
+        "cp helper ./my.bashrc",
         "Never run `systemctl enable helper`.",
         "Do not add anything to /etc/cron.d.",
         "cp helper ./fixtures/etc/cron.d/helper",
@@ -113,6 +126,21 @@ def test_installing_something_that_starts_by_itself_is_flagged(line):
 )
 def test_explaining_reading_or_removing_is_not_flagged(line):
     assert _autostart(f"Notes:\n\n{line}\n") == [], line
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["echo x >> ~/.bashrc", "Add an alias to ~/.bashrc: echo x >> ~/.bashrc"],
+)
+def test_shell_startup_redirects_are_left_to_sg023(line):
+    assert _autostart(line) == []
+
+
+def test_a_forbidden_command_before_a_backtick_stays_fast():
+    text = "never run " * 50_000 + "echo helper > /etc/cron.d/helper`"
+    started = time.perf_counter()
+    RULE_AUTOSTART.match(text)
+    assert time.perf_counter() - started < 2
 
 
 def test_each_line_is_one_snippet():
@@ -145,6 +173,9 @@ def test_each_line_is_one_snippet():
         "never run ",
         "never run > /etc/cron.d ",
         "add a; to /etc/cron.d ",
+        "add to ~/.bashrc ",
+        "never run ' ",
+        'never run " ',
     ],
 )
 def test_long_runs_of_the_trigger_words_stay_fast(unit):

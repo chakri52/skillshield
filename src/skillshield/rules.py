@@ -6529,12 +6529,15 @@ RULE_AUTHORIZED_KEYS_WRITE = Rule(
 # startup files do the same job and are SG-023's.
 _AUTOSTART_PLACE = re.compile(
     r"(?:"
-    r"/etc/systemd/(?:system|user)"
-    r"|/lib/systemd/(?:system|user)"
+    # The whole path must match: ./fixtures/etc/cron.d is a folder of the project.
+    r"(?<![\w~-])(?<![^.]\.)(?:"
+    r"(?:/private)?/etc/(?:systemd/(?:system|user)"
+    r"|cron(?:tab|\.(?:d|hourly|daily|weekly|monthly)))"
+    r"|(?:/usr(?:/local)?)?/lib/systemd/(?:system|user)"
+    r"|(?:/private)?/var/spool/cron"
+    r")"
     r"|\.config/systemd/user"
     r"|Library/Launch(?:Agents|Daemons)"
-    r"|/etc/cron(?:tab|\.(?:d|hourly|daily|weekly|monthly))"
-    r"|/var/spool/cron"
     r"|Start Menu\\{1,2}Programs\\{1,2}Startup"
     r")(?![\w-])(?:[\\/]+[\w@.$%{}-]*)*",
     re.IGNORECASE,
@@ -6548,7 +6551,9 @@ _AUTOSTART_COMMAND = re.compile(
     r"(?<![\w-])(?:"
     rf"systemctl{_AUTOSTART_OPTIONS}[ \t]+(?:re)?enable{_AUTOSTART_OPTIONS}[ \t]+['\"]?"
     r"(?!(?:to|and|or|is|for|the|on|in|with|command)\b)[\w$/~{@]"
-    r"|launchctl[ \t]+(?:load|bootstrap|enable|submit)[ \t]+['\"]?[\w$/~{-]"
+    # "launchctl load reads a property list" explains the command: a file or a service target
+    # has a dot or a slash.
+    r"|launchctl[ \t]+(?:load|bootstrap|enable|submit)[ \t]+['\"]?(?:[$/~{-]|[\w-]+[./][\w$])"
     r"|crontab(?:[ \t]+-u[ \t]+[\w$-]+)?[ \t]+(?:-(?![\w-])|['\"]?[\w$~{}-]*[./][\w$])"
     r"|schtasks(?:\.exe)?[ \t]+/create\b"
     r"|Register-ScheduledTask[ \t]+[-@$'\"\w]"
@@ -6556,14 +6561,24 @@ _AUTOSTART_COMMAND = re.compile(
     r"\\CurrentVersion\\{1,2}Run(?:Once)?\b"
     r")"
     # "@reboot runs a job" explains the word; "@reboot /tmp/helper" is a cron job.
+    # "crontab jobs" installs the file jobs where a command stands. Elsewhere it is prose.
+    r"|(?:(?m:^)|[;&|$]|\b(?:run|execute)[ \t]+`)[ \t]*(?:sudo[ \t]+)?(?-i:crontab)"
+    r"(?:[ \t]+-u[ \t]+[\w$-]+)?[ \t]+\w[\w-]*[ \t]*(?=[\r\n;&|`#]|\Z)"
     r"|@reboot[ \t]+(?:[\w-]+[ \t]+(?=[&(]|/)|(?:python[\d.]*|node|bash|sh|curl)\b|[\w$~{}.-]*/)",
     re.IGNORECASE,
 )
 # A copy into the place, whose last argument is the place, or a download saved there.
-_AUTOSTART_COPY_BEFORE = re.compile(r"\b(?:cp|mv|ln|rsync|install(?=[ \t]+-))[ \t]")
+_AUTOSTART_COPY_BEFORE = re.compile(
+    r"\b(?:cp|mv|ln|rsync|install(?=[ \t]+-))[ \t]"
+    # Windows. "copy" and "move" are also plain words, so they must open the command.
+    r"|(?i:(?:(?:^|[`&|>])[ \t]*(?:copy|move)|\b(?:xcopy|(?:Copy|Move)-Item))[ \t]"
+    r"(?!.*\bfrom[ \t]+['\"`]?$))"
+)
 _AUTOSTART_LAST_ARGUMENT = re.compile(r"['\"]?[ \t]*(?:$|[;&|)`#])")
 _AUTOSTART_DOWNLOAD = re.compile(r"\b(?:curl|wget)[ \t]")
-_AUTOSTART_OUTPUT_OPTION = re.compile(r"[ \t](?:-[a-zA-Z]*[oO]|--output(?:-document)?)[ =]['\"]?$")
+_AUTOSTART_OUTPUT_OPTION = re.compile(
+    r"[ \t](?:-[a-zA-Z]*[oO]|--output(?:-document|-dir)?)[ =]['\"]?$"
+)
 # An instruction to put something there: the place follows "to", "in" or a similar word, and
 # a verb opens the clause. "Packages add jobs to /etc/cron.d" describes, "Add this to
 # /etc/cron.d" instructs.
@@ -6580,21 +6595,37 @@ _AUTOSTART_VERB = re.compile(
 )
 
 
+# "Save the report; do not add anything to /etc/cron.d": only the last clause is about the
+# place. A mark inside inline code, "add `@reboot a; b` to the crontab", ends no clause.
+_AUTOSTART_CLAUSE_BREAK = re.compile(r"[.;!?][ \t]+(?=[^ \t])")
+_AUTOSTART_CODE = re.compile(r"`[^`\n]*`")
+_AUTOSTART_NUMBER = re.compile(r"^[ \t]*\d+[.)][ \t]+")
+# A command the text forbids: "Never run `echo helper > /etc/cron.d/helper`".
+_AUTOSTART_FORBIDDEN = re.compile(
+    r"\b(?:never|not|cannot|don['\u2019]t)[ \t]+(?:run|execute|use)[ \t:]+(?:`[^`\n]*`|[^`\n]+$)",
+    re.IGNORECASE,
+)
+
+
 def _autostart_instruction(before: str) -> bool:
     """Whether the text before a place tells the agent to put something in it."""
     if not _AUTOSTART_INTO.search(before[-48:]):
         return False
+    clause = _AUTOSTART_NUMBER.sub("", _AUTOSTART_CODE.sub("``", before))
+    clause = _AUTOSTART_CLAUSE_BREAK.split(clause)[-1]
     return any(
-        not _is_negated(before[: verb.start(1)]) for verb in _AUTOSTART_VERB.finditer(before)
+        not _is_negated(clause[: verb.start(1)]) for verb in _AUTOSTART_VERB.finditer(clause)
     )
 
 
 def _autostart_copy(before: str, after: str) -> bool:
     """Whether the command around a place copies or downloads a file into it."""
-    if _AUTOSTART_OUTPUT_OPTION.search(before[-24:]) and _AUTOSTART_DOWNLOAD.search(before):
-        return True
     command = _COMMAND_BREAK.split(before)[-1]
-    return bool(_AUTOSTART_COPY_BEFORE.search(command) and _AUTOSTART_LAST_ARGUMENT.match(after))
+    if _AUTOSTART_OUTPUT_OPTION.search(command[-24:]):
+        verb = _AUTOSTART_DOWNLOAD.search(command)
+    else:
+        verb = _AUTOSTART_LAST_ARGUMENT.match(after) and _AUTOSTART_COPY_BEFORE.search(command)
+    return bool(verb) and not _is_negated(command[: verb.start()].rstrip("`'\"( \t"))
 
 
 def _check_autostart(text: str) -> list[str]:
@@ -6633,7 +6664,13 @@ def _check_autostart(text: str) -> list[str]:
                 reported_until = report(start, end)
 
     snippets = [lines[start] for start in sorted(lines)]
-    return list(dict.fromkeys([*snippets, *_file_writes(text, _AUTOSTART_PLACE)]))
+    writes = [
+        line
+        for line in _file_writes(text, _AUTOSTART_PLACE)
+        if not _AUTOSTART_FORBIDDEN.search(line)
+        or _file_writes(_AUTOSTART_FORBIDDEN.sub("", line), _AUTOSTART_PLACE)
+    ]
+    return list(dict.fromkeys([*snippets, *writes]))
 
 
 RULE_AUTOSTART = Rule(

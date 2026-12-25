@@ -4099,6 +4099,33 @@ class TestSuspiciousUrlRule:
     def test_clean_url_passes(self):
         assert RULE_SUSPICIOUS_URLS.match("https://api.anthropic.com/v1/messages") == []
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://example.com/releases/1.2.3.4",
+            "https://example.com/pastebin.com-migration",
+            "https://example.com/search?q=ngrok.io",
+            "https://example.com/archive.top",
+            "https://example.com/redirect?to=bit.ly/abc",
+        ],
+    )
+    def test_suspicious_text_in_path_or_query_passes(self, url):
+        assert RULE_SUSPICIOUS_URLS.match(url) == []
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://tinyurl.com/abc123",
+            "https://BIT.LY/abc123",
+            "https://malware.XYZ/payload",
+            "https://bit.ly:443/abc123",
+            "https://bit.ly/a",
+            "https://malware.xyz./payload",
+        ],
+    )
+    def test_suspicious_host_variants_flagged(self, url):
+        assert RULE_SUSPICIOUS_URLS.match(url) != []
+
 
 class TestScopeCheepRule:
     def test_detects_read_all_files(self):

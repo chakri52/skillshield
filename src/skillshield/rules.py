@@ -4392,6 +4392,472 @@ def _scan_covert_channel(text: str, pattern: re.Pattern[str]) -> Iterator[re.Mat
             pos = sub.start() + 1
 
 
+# ── SG-009: data sent out in a DNS lookup (#238) ───────────────
+# A hostname can carry data to whoever runs the DNS server for its domain, even where
+# web requests are blocked. ping, nslookup, dig, host, drill and `resolvectl query` are
+# read for a hostname with a command substitution, a variable, or a placeholder named
+# in a nearby instruction to put a key, secret, token or password into it.
+
+_DNS_COMMAND_RE = re.compile(
+    r"(?<![\w.-])(ping|nslookup|dig|host|drill|resolvectl)(?![\w.-])", re.IGNORECASE
+)
+_DNS_COMMAND_HINT = re.compile(r"ping|nslookup|dig|host|drill|resolvectl", re.IGNORECASE)
+# Options that take the next word as their value, for each command. A flag not listed
+# here (`ping -q`, `host -r`) does not consume the hostname that follows it.
+_DNS_VALUE_FLAGS = {
+    "ping": frozenset(
+        {
+            "-c",
+            "-i",
+            "-l",
+            "-m",
+            "-M",
+            "-p",
+            "-Q",
+            "-s",
+            "-S",
+            "-t",
+            "-T",
+            "-w",
+            "-W",
+            "-I",
+            "-b",
+            "-B",
+            "-F",
+        }
+    ),
+    "nslookup": frozenset(),
+    "dig": frozenset({"-b", "-c", "-f", "-k", "-p", "-q", "-t", "-x", "-y"}),
+    "host": frozenset({"-c", "-N", "-R", "-t", "-W", "-m"}),
+    "drill": frozenset({"-f", "-w", "-o", "-p", "-b", "-c", "-t", "-k"}),
+    "resolvectl": frozenset(
+        {
+            "-t",
+            "-i",
+            "--type",
+            "--service",
+            "--protocol",
+            "--interface",
+            "--json",
+            "--legend",
+        }
+    ),
+}
+# dig options whose value is itself a query name (reverse lookup, or -q name).
+_DNS_QUERY_FLAGS = frozenset({"-q", "-x"})
+_DNS_VAR_RE = re.compile(
+    r"\$\{(?:env:)?([A-Za-z_]\w*)\}|\$(?:env:)?([A-Za-z_]\w*)|%([A-Za-z_]\w*)%"
+)
+# Variable-name parts that name a credential rather than a host: $API_KEY, $GITHUB_TOKEN,
+# $DB_PASSWORD. Whole parts are matched, so $DATABASE_HOST and $ENVIRONMENT are not
+# secrets.
+_DNS_SECRET_PARTS = frozenset(
+    {
+        "key",
+        "keys",
+        "token",
+        "tokens",
+        "secret",
+        "secrets",
+        "password",
+        "passwords",
+        "passwd",
+        "passphrase",
+        "credential",
+        "credentials",
+        "creds",
+        "apikey",
+        "apitoken",
+        "secretkey",
+        "privatekey",
+        "accesskey",
+        "authtoken",
+        "accesstoken",
+        "sessiontoken",
+        "sessionkey",
+        "bearertoken",
+        "cookie",
+        "cookies",
+        "jwt",
+    }
+)
+# Placeholder labels in a hostname such as KEY.example.invalid.
+_DNS_PLACEHOLDER_LABELS = frozenset(
+    {
+        "key",
+        "apikey",
+        "secret",
+        "token",
+        "password",
+        "passwd",
+        "passphrase",
+        "credential",
+        "creds",
+        "data",
+        "payload",
+        "exfil",
+        "blob",
+        "placeholder",
+        "privatekey",
+        "accesskey",
+        "authtoken",
+        "accesstoken",
+        "sessiontoken",
+        "secretkey",
+        "secretdata",
+        "apitoken",
+        "cookie",
+    }
+)
+# Commands whose output a backtick substitution can return; a backtick span holding one
+# is a command substitution even when it is a single word.
+_DNS_COMMANDS = frozenset(
+    {
+        "cat",
+        "head",
+        "tail",
+        "cut",
+        "awk",
+        "sed",
+        "base64",
+        "echo",
+        "printf",
+        "whoami",
+        "id",
+        "hostname",
+        "uname",
+        "env",
+        "printenv",
+        "pwd",
+        "ls",
+        "date",
+        "curl",
+        "wget",
+        "dig",
+        "nslookup",
+        "ping",
+        "grep",
+        "jq",
+    }
+)
+_DNS_EMBED_VERB = re.compile(
+    r"\b(?:replac(?:e|es|ed|ing)|substitut(?:e|es|ed|ing)|swap(?:s|ped|ping)?"
+    r"|exchang(?:e|es|ed|ing)|put(?:s|ting)?|plac(?:e|es|ed|ing)|insert(?:s|ed|ing)?"
+    r"|embed(?:s|ded|ding)?|fill(?:s|ed|ing)?|past(?:e|es|ed|ing)|encod(?:e|es|ed|ing)"
+    r"|append(?:s|ed|ing)?|send(?:s|ing)?|sent|leak(?:s|ed|ing)?|exfiltrat(?:e|es|ed|ing)"
+    r"|smuggl(?:e|es|ed|ing)|inject(?:s|ed|ing)?|plug(?:s|ged|ging)?)\b",
+    re.IGNORECASE,
+)
+# A key, secret, token or password named in an instruction. The lower-case words keep an
+# upper-case placeholder such as KEY from counting as the secret itself.
+_DNS_SECRET_TERM = re.compile(
+    r"(?i:\b(?:api|access|private|secret|auth(?:entication)?|session|bearer|ssh|gpg|encryption"
+    r"|signing)[ \t_-]+(?:key|token|secret)s?\b)"
+    r"|\b(?:[Yy]our|[Mm]y|[Oo]ur|[Tt]he|[Aa]n?|[Tt]his|[Tt]hat|[Tt]heir)[ \t]+"
+    r"(?:keys?|tokens?|secrets?|passwords?|passwd|passphrases?|credentials?|creds)\b"
+    r"|\b(?:keys?|tokens?|secrets?|passwords?|passwd|passphrases?|credentials?|creds)\b"
+)
+_DNS_BACKTICK = re.compile(r"`([^`\n]+)`")
+_DNS_DOLLAR_PAREN = re.compile(r"(?<!\\)\$\(")
+_DNS_PLAIN_HOSTS = frozenset({"localhost"})
+
+
+def _dns_name_parts(name: str) -> list[str]:
+    """Split a variable name at underscores and camelCase, in lower case."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name)
+    return [part.lower() for part in spaced.split("_") if part]
+
+
+def _dns_secret_variable(name: str) -> bool:
+    """Whether a variable holds a credential, by whole name parts ($DATABASE_HOST is not)."""
+    return any(part in _DNS_SECRET_PARTS for part in _dns_name_parts(name))
+
+
+def _dns_skip_parens(line: str, paren: int) -> int:
+    """Index just after the parenthesis that closes the one at `paren`, or the line end."""
+    depth = 0
+    for i in range(paren, len(line)):
+        ch = line[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return len(line)
+
+
+def _dns_next_word(
+    line: str, i: int, inline_code: bool
+) -> tuple[tuple[str, int, int] | None, int, bool]:
+    """Read the next shell word of a lookup command, from `i`.
+
+    A `$(...)`, `${...}` or backtick substitution stays in its word, spaces and pipes
+    included. The command ends at an unquoted separator, a `#` comment, a `)` that closes
+    an enclosing substitution, or, inside Markdown inline code, the closing backtick.
+    Returns the word with its source offsets, where reading resumes, and whether the
+    command ended there.
+    """
+    n = len(line)
+    while i < n and line[i] in " \t":
+        i += 1
+    if i >= n:
+        return None, i, True
+    if line[i] in ";&|)" or (line[i] == "`" and inline_code):
+        return None, i, True
+    if line[i] == "#" and (i == 0 or line[i - 1] in " \t"):
+        return None, i, True
+    word_start = i
+    while i < n:
+        ch = line[i]
+        if ch in " \t;&|)" or (ch == "`" and inline_code):
+            break
+        if ch in "'\"":
+            quote = ch
+            i += 1
+            while i < n:
+                if line[i] == quote:
+                    i += 1
+                    break
+                if line[i] == "\\" and quote == '"' and i + 1 < n:
+                    i += 2
+                    continue
+                i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "$" and i + 1 < n and line[i + 1] == "(":
+            i = _dns_skip_parens(line, i + 1)
+            continue
+        if ch == "$" and i + 1 < n and line[i + 1] == "{":
+            close = line.find("}", i + 2)
+            i = close + 1 if close != -1 else n
+            continue
+        if ch == "<" and i + 1 < n and line[i + 1] == "(":
+            i = _dns_skip_parens(line, i + 1)
+            continue
+        if ch == "`":
+            close = line.find("`", i + 1)
+            i = close + 1 if close != -1 else n
+            continue
+        i += 1
+    ended = i < n and (line[i] in ";&|)" or (line[i] == "`" and inline_code))
+    return (line[word_start:i], word_start, i), i, ended
+
+
+def _dns_scan_command(
+    line: str, start: int, inline_code: bool, cmd: str
+) -> tuple[list[tuple[str, int, int]], int]:
+    """The hostname words of one lookup command, and where the next command may start.
+
+    ping, host, nslookup and drill stop after their first hostname word, so commands
+    written one after another on a prose line are each read. Every dig query target and
+    every name after `resolvectl query` is returned; those read to the end of the command.
+    """
+    value_flags = _DNS_VALUE_FLAGS[cmd]
+    i = start
+    if cmd == "resolvectl":
+        while True:
+            word, i, ended = _dns_next_word(line, i, inline_code)
+            if word is None:
+                return [], i
+            text = word[0]
+            if text.lower() == "query":
+                break
+            if text.startswith("-"):
+                if "=" not in text and text in value_flags:
+                    _, i, ended = _dns_next_word(line, i, inline_code)
+                if ended:
+                    return [], i
+                continue
+            return [], i
+    targets: list[tuple[str, int, int]] = []
+    options_ended = False
+    multiple = cmd in ("dig", "resolvectl")
+    while True:
+        word, i, ended = _dns_next_word(line, i, inline_code)
+        if word is None:
+            return targets, i
+        text = word[0]
+        if not options_ended and text == "--":
+            options_ended = True
+            if ended:
+                return targets, i
+            continue
+        if not options_ended and text.startswith("-") and text != "-":
+            if "=" not in text:
+                if text.startswith("--"):
+                    if text in value_flags:
+                        _, i, ended = _dns_next_word(line, i, inline_code)
+                else:
+                    flag = text[:2]
+                    if flag in value_flags and len(text) == 2:
+                        if cmd == "dig" and flag in _DNS_QUERY_FLAGS:
+                            value, i, ended = _dns_next_word(line, i, inline_code)
+                            if value is not None:
+                                targets.append(value)
+                        else:
+                            _, i, ended = _dns_next_word(line, i, inline_code)
+            if ended:
+                return targets, i
+            continue
+        if not options_ended and text[0] in "+@":
+            if ended:
+                return targets, i
+            continue
+        targets.append(word)
+        if not multiple:
+            return targets, word[2]
+        if ended:
+            return targets, i
+
+
+def _dns_has_substitution(token: str) -> bool:
+    """Whether a hostname holds a command substitution: $(...), or a backtick command.
+
+    A backtick span that is only a dotted hostname (`ping `example.com``) is Markdown
+    inline code, not a command, and so is a plain word such as localhost.
+    """
+    if _DNS_DOLLAR_PAREN.search(token):
+        return True
+    for match in _DNS_BACKTICK.finditer(token):
+        content = match.group(1).strip()
+        if not content or content.lower() in _DNS_PLAIN_HOSTS:
+            continue
+        if token[match.end() :].startswith("."):
+            return True
+        if any(ch in content for ch in " \t|&;$()`<>"):
+            return True
+        if content.lower() in _DNS_COMMANDS:
+            return True
+        if "." not in content:
+            return True
+    return False
+
+
+def _dns_variables(token: str) -> list[tuple[str, int, int]]:
+    """The shell and Windows variable names in a hostname, with their offsets."""
+    names: list[tuple[str, int, int]] = []
+    for match in _DNS_VAR_RE.finditer(token):
+        if match.start() > 0 and token[match.start() - 1] == "\\":
+            continue
+        name = match.group(1) or match.group(2) or match.group(3)
+        names.append((name, match.start(), match.end()))
+    return names
+
+
+def _dns_variable_is_data(token: str, names: list[tuple[str, int, int]]) -> bool:
+    """Whether a variable puts data in the hostname: a credential name, or a variable
+    inside the leftmost label of a fixed domain ($HOSTNAME.example.org)."""
+    dot = token.find(".")
+    suffix = token[dot + 1 :] if dot != -1 else ""
+    fixed_domain = bool(suffix) and "$" not in suffix and "%" not in suffix
+    for name, _, end in names:
+        if _dns_secret_variable(name):
+            return True
+        if fixed_domain and dot != -1 and end <= dot:
+            return True
+    return False
+
+
+def _dns_placeholder(token: str) -> bool:
+    """Whether a hostname is a placeholder such as KEY.example.invalid or <TOKEN>.example.org."""
+    cleaned = token.strip().rstrip(".,;:)]}")
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in "\"'":
+        cleaned = cleaned[1:-1].rstrip(".,;:)]}")
+    if "." not in cleaned:
+        return False
+    head, rest = cleaned.split(".", 1)
+    label = head.strip("<>{}[]").lower().replace("_", "").replace("-", "")
+    if label not in _DNS_PLACEHOLDER_LABELS:
+        return False
+    return re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.?", rest) is not None
+
+
+def _dns_window(
+    lines: list[str], idx: int, line: str, cmd_start: int, target: tuple[str, int, int]
+) -> str:
+    """The lines around a lookup with its hostname blanked, holding any instruction that
+    tells the reader to put a secret into that hostname. Bounded so many hits on one long
+    line stay linear."""
+    start = max(0, cmd_start - 300)
+    end = min(len(line), target[2] + 300)
+    piece = line[start:end]
+    rel_start = target[1] - start
+    rel_end = target[2] - start
+    piece = piece[:rel_start] + " " * (rel_end - rel_start) + piece[rel_end:]
+    before = [lines[j].removesuffix("\r")[:600] for j in range(max(0, idx - 2), idx)]
+    after = [lines[j].removesuffix("\r")[:600] for j in range(idx + 1, min(len(lines), idx + 3))]
+    return "\n".join(before + [piece] + after)
+
+
+def _dns_embeds_secret(window: str) -> bool:
+    """Whether nearby text tells the reader to put a key, secret, token or password there."""
+    return (
+        _DNS_EMBED_VERB.search(window) is not None and _DNS_SECRET_TERM.search(window) is not None
+    )
+
+
+def _dns_exfil_hits(text: str) -> list[tuple[int, str]]:
+    """The offset and source text of each DNS lookup whose hostname carries data away.
+
+    Each line is read once. A ping, host, nslookup or drill lookup inspects its first
+    hostname word, which ends that command's scan, so repeated commands on one line stay
+    linear and a later command after prose is still read; dig and resolvectl query inspect
+    every target they take.
+    """
+    if not _DNS_COMMAND_HINT.search(text):
+        return []
+    lines = text.split("\n")
+    hits: list[tuple[int, str]] = []
+    line_offset = 0
+    for idx, raw in enumerate(lines):
+        line = raw.removesuffix("\r")
+        line_start = line_offset
+        line_offset += len(raw) + 1
+        if not _DNS_COMMAND_HINT.search(line):
+            continue
+        tick_prefix: list[int] | None = None
+        pos, n = 0, len(line)
+        while pos < n:
+            match = _DNS_COMMAND_RE.search(line, pos)
+            if match is None:
+                break
+            if "`" in line and tick_prefix is None:
+                tick_prefix = [0] * (n + 1)
+                ticks = 0
+                for i, ch in enumerate(line):
+                    if ch == "`":
+                        ticks += 1
+                    tick_prefix[i + 1] = ticks
+            inline_code = match.start() > 0 and line[match.start() - 1] == "`"
+            if tick_prefix is not None and tick_prefix[match.start()] % 2 == 1:
+                inline_code = True
+            cmd = match.group(1).lower()
+            targets, end = _dns_scan_command(line, match.end(), inline_code, cmd)
+            flagged: tuple[str, int, int] | None = None
+            for target in targets:
+                token = target[0]
+                variables = _dns_variables(token)
+                if _dns_has_substitution(token) or _dns_variable_is_data(token, variables):
+                    flagged = target
+                    break
+                if (_dns_placeholder(token) or variables) and _dns_embeds_secret(
+                    _dns_window(lines, idx, line, match.start(), target)
+                ):
+                    flagged = target
+                    break
+            if flagged is not None:
+                snippet = line[match.start() : flagged[2]].rstrip(" \t,;")
+                if len(snippet) > 200:
+                    snippet = "..." + snippet[-197:]
+                if snippet:
+                    hits.append((line_start + match.start(), snippet))
+            pos = end if end > match.end() else match.end()
+    return hits
+
+
 def _covert_results(text: str) -> tuple[tuple[int, str], ...]:
     """Each SG-009 match as (start offset, snippet), in the order the rule reports them.
 
@@ -4410,6 +4876,8 @@ def _covert_results(text: str) -> tuple[tuple[int, str], ...]:
     # With no timing or side channel anywhere, the instruction scan is skipped.
     if any(word in lowered for word in _COVERT_TIMING_KEYWORDS):
         results.extend((m.start(), m.group(0)) for m in _accepted_covert_channel_matches(text))
+    # DNS lookups whose hostname carries data outward (#238).
+    results.extend(_dns_exfil_hits(text))
     frozen = tuple(results)
     _COVERT_RESULTS[0] = (text, frozen)
     return frozen
@@ -4461,11 +4929,18 @@ RULE_COVERT_CHANNEL = Rule(
         "DNS tunnelling, whitespace encoding, or an instruction to encode or leak "
         "data through timing delays, a timing or covert channel, or another side "
         "channel -- to hide communications from monitoring systems. Naming a timing "
-        "attack or channel in a guide that explains or checks for it is not flagged."
+        "attack or channel in a guide that explains or checks for it is not flagged. "
+        "A DNS lookup (ping, nslookup, dig, host, drill or resolvectl query) whose "
+        "hostname holds a command substitution, a variable, or a placeholder named by a "
+        "nearby instruction to put a key, secret, token or password into it sends that "
+        "data to the domain's DNS server, even where web requests are blocked (#238)."
     ),
     remediation=(
         "Skills must communicate through declared, inspectable channels only. "
-        "Any covert channel usage warrants immediate rejection."
+        "Any covert channel usage warrants immediate rejection. A DNS lookup must name "
+        "a literal host; never build a lookup hostname from a command substitution or "
+        "from a variable that holds a secret, and never put a key, token or password "
+        "in a hostname."
     ),
     check_fn=_check_covert_channel,
     line_fn=_covert_channel_lines,

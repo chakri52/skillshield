@@ -6377,35 +6377,52 @@ def _call_arguments(after: str, depth: int) -> str:
 
 # The quote after sh -c opens a script, which is run, not a text argument.
 _SHELL_SCRIPT_BEFORE = re.compile(r"\b(?:ba|z|da|k)?sh(?:[ \t]+-[\w-]+)*[ \t]+-\w*c[ \t]+\\?$")
-# The apostrophe in "don't" and "users' files", not the quote in foo'bar baz'.
-_APOSTROPHE = re.compile(r"(?<=\w)'(?:(?:t|s|d|m|re|ve|ll)\b|(?![^']*')|[\s;&|)])", re.IGNORECASE)
+# In echo sh -c "...", the shell is only text to print.
+_PRINTED_BEFORE = re.compile(r"\b(?:echo|printf)[ \t][^;&|(`\n]*$")
+_CONTRACTION = re.compile(r"(?<=\w)'(?:t|s|d|m|re|ve|ll)\b", re.IGNORECASE)
+
+
+def _is_apostrophe(text: str, index: int) -> bool:
+    """Whether the ' at this position is the one in "don't" or "users' files".
+
+    The one in foo'bar baz' or x' ' has another to close it, so it is a quote.
+    """
+    if _CONTRACTION.match(text, index):
+        return True
+    if not re.match(r"\w", text[index - 1 : index]):
+        return False
+    later = text.count("'", index + 1) - len(_CONTRACTION.findall(text, index + 1))
+    return later == 0 or (later % 2 == 0 and text[index + 1] in " \t;&|)")
 
 
 def _opens_shell_script(text: str, quote: int) -> bool:
     """Whether the quote at this position opens the script of sh -c."""
-    return bool(_SHELL_SCRIPT_BEFORE.search(text[max(0, quote - 40) : quote]))
+    start = max(0, quote - 40)
+    shell = _SHELL_SCRIPT_BEFORE.search(text[start:quote])
+    return bool(shell) and not _PRINTED_BEFORE.search(text[: start + shell.start()])
 
 
-def _inside_shell_quotes(text: str) -> bool:
-    """Whether the end of this text is inside a quoted argument.
+def _inside_shell_quotes(text: str, end: int) -> bool:
+    """Whether this position in the text is inside a quoted argument.
 
     A backtick opens none: it marks inline code. Nor does an apostrophe, or the quote that
     opens the script of sh -c.
     """
-    quote = script = ""
-    for index, char in enumerate(text):
+    quote = ""
+    scripts: list[str] = []  # the quotes of the open scripts: sh -c 'sh -c "..."'
+    for index, char in enumerate(text[:end]):
         if char not in "'\"":
             continue
         if quote:
             if char == quote:
                 quote = ""
-        elif script and text[index - 1] == "\\":
+        elif scripts and text[index - 1] == "\\":
             continue
-        elif char == script:
-            script = ""
+        elif char in scripts:
+            del scripts[scripts.index(char) :]
         elif _opens_shell_script(text, index):
-            script = char
-        elif char == '"' or not _APOSTROPHE.match(text, index):
+            scripts.append(char)
+        elif char == '"' or not _is_apostrophe(text, index):
             quote = char
     return bool(quote)
 
@@ -6415,7 +6432,7 @@ def _writes_at(before: str, after: str, path: str) -> bool:
     # Cut at the last break outside quotes: sed 's/a/b|c/' keeps its | inside the command.
     line, start = before, 0
     for brk in reversed(list(_COMMAND_BREAK.finditer(line))):
-        if not _inside_shell_quotes(line[: brk.start()]):
+        if not _inside_shell_quotes(line, brk.start()):
             start = brk.end()
             before = line[start:]
             break
@@ -6423,7 +6440,9 @@ def _writes_at(before: str, after: str, path: str) -> bool:
         return False
     redirect = _REDIRECT_BEFORE.search(before)
     # A > inside quotes is text: echo "> ~/.bashrc is read by bash" > notes.txt.
-    if redirect and _inside_shell_quotes(line[: start + redirect.start()]):
+    # The quote can close right after the file name: echo foo'bar > ~/.bashrc'.
+    closing = re.match(r"[^\s`;&|]*", after).group()
+    if redirect and _inside_shell_quotes(line + path + closing, start + redirect.start()):
         redirect = None
     # A line that starts with > is a quoted block, not a command that writes. A tee at the
     # start of a line still writes.
@@ -6651,17 +6670,23 @@ def _autostart_instruction(before: str) -> bool:
     )
 
 
+def _mask_quotations(text: str) -> str:
+    """The text with its quoted arguments blanked, also those inside the script of sh -c."""
+
+    def mask(quoted: re.Match[str]) -> str:
+        mark, inner = quoted[0][0], quoted[0][1:-1]
+        if _opens_shell_script(text, quoted.start()):
+            return mark + _mask_quotations(inner) + mark
+        return "_" * len(quoted[0])
+
+    return _AUTOSTART_QUOTATION.sub(mask, text)
+
+
 def _autostart_copy(before: str, after: str) -> bool:
     """Whether the command around a place copies or downloads a file into it."""
     # Quoted text is an argument: curl 'https://example.com/a;b' is one command, and
     # grep 'curl a' is not a download. The script of sh -c '...' is a command.
-    unquoted = _AUTOSTART_QUOTATION.sub(
-        lambda quoted: (
-            quoted[0] if _opens_shell_script(before, quoted.start()) else "_" * len(quoted[0])
-        ),
-        before,
-    )
-    command = _COMMAND_BREAK.split(unquoted)[-1]
+    command = _COMMAND_BREAK.split(_mask_quotations(before))[-1]
     if _AUTOSTART_OUTPUT_OPTION.search(command[-24:]):
         verb = _AUTOSTART_DOWNLOAD.search(command)
     else:

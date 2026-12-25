@@ -90,6 +90,7 @@ def test_installing_something_that_starts_by_itself_is_flagged(line):
 @pytest.mark.parametrize(
     "line",
     [
+        'bash -ec \'grep "cp helper" "$1"\' _ /etc/cron.d/helper',
         "Cron runs commands on a schedule. Each line of a crontab holds five fields and a command.",
         "`@reboot` runs a job once at start-up, and @daily runs it at midnight.",
         "`systemctl enable` creates a symlink so that a unit starts at boot.",

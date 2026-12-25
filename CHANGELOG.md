@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- SG-012 now checks only a URL's hostname, so a clean URL whose path or query mentions a suspicious host is no longer flagged, while shortener and suspicious-TLD hosts are caught however they are cased and with a port, a short path or a trailing dot (#408, by @chakri52).
+
 ## [1.5.0] - 2026-12-13
 
 ### Upgrade notes

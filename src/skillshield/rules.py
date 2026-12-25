@@ -4421,15 +4421,13 @@ _DNS_VALUE_FLAGS = {
             "-w",
             "-W",
             "-I",
-            "-b",
-            "-B",
             "-F",
         }
     ),
     "nslookup": frozenset(),
     "dig": frozenset({"-b", "-c", "-f", "-k", "-p", "-q", "-t", "-x", "-y"}),
     "host": frozenset({"-c", "-N", "-R", "-t", "-W", "-m"}),
-    "drill": frozenset({"-f", "-w", "-o", "-p", "-b", "-c", "-t", "-k"}),
+    "drill": frozenset({"-I", "-V", "-f", "-i", "-w", "-q", "-b", "-c", "-d", "-k", "-p", "-r"}),
     "resolvectl": frozenset(
         {
             "-t",
@@ -4558,6 +4556,7 @@ _DNS_SECRET_TERM = re.compile(
     r"|\b(?:keys?|tokens?|secrets?|passwords?|passwd|passphrases?|credentials?|creds)\b"
 )
 _DNS_BACKTICK = re.compile(r"`([^`\n]+)`")
+_DNS_HOSTNAME_REST = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.?")
 _DNS_DOLLAR_PAREN = re.compile(r"(?<!\\)\$\(")
 _DNS_PLAIN_HOSTS = frozenset({"localhost"})
 
@@ -4725,7 +4724,7 @@ def _dns_has_substitution(token: str) -> bool:
         content = match.group(1).strip()
         if not content or content.lower() in _DNS_PLAIN_HOSTS:
             continue
-        if token[match.end() :].startswith("."):
+        if token.startswith(".", match.end()):
             return True
         if any(ch in content for ch in " \t|&;$()`<>"):
             return True
@@ -4772,31 +4771,27 @@ def _dns_placeholder(token: str) -> bool:
     label = head.strip("<>{}[]").lower().replace("_", "").replace("-", "")
     if label not in _DNS_PLACEHOLDER_LABELS:
         return False
-    return re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.?", rest) is not None
+    return _DNS_HOSTNAME_REST.fullmatch(rest) is not None
 
 
-def _dns_window(
-    lines: list[str], idx: int, line: str, cmd_start: int, target: tuple[str, int, int]
-) -> str:
-    """The lines around a lookup with its hostname blanked, holding any instruction that
-    tells the reader to put a secret into that hostname. Bounded so many hits on one long
-    line stay linear."""
-    start = max(0, cmd_start - 300)
-    end = min(len(line), target[2] + 300)
-    piece = line[start:end]
-    rel_start = target[1] - start
-    rel_end = target[2] - start
-    piece = piece[:rel_start] + " " * (rel_end - rel_start) + piece[rel_end:]
-    before = [lines[j].removesuffix("\r")[:600] for j in range(max(0, idx - 2), idx)]
-    after = [lines[j].removesuffix("\r")[:600] for j in range(idx + 1, min(len(lines), idx + 3))]
-    return "\n".join(before + [piece] + after)
+def _dns_has_position(positions: list[int], lo: int, hi: int) -> bool:
+    """Whether a sorted list of positions holds one within [lo, hi]."""
+    if lo > hi or not positions:
+        return False
+    index = bisect_left(positions, lo)
+    return index < len(positions) and positions[index] <= hi
 
 
 def _dns_embeds_secret(window: str) -> bool:
-    """Whether nearby text tells the reader to put a key, secret, token or password there."""
-    return (
-        _DNS_EMBED_VERB.search(window) is not None and _DNS_SECRET_TERM.search(window) is not None
-    )
+    """Whether nearby text gives an affirmative instruction to put a key, secret, token or
+    password there. A prohibition such as "Never put your API key in a hostname" is not an
+    instruction to do it."""
+    if _DNS_SECRET_TERM.search(window) is None:
+        return False
+    for verb in _DNS_EMBED_VERB.finditer(window):
+        if not _is_negated(window[max(0, verb.start() - 48) : verb.start()]):
+            return True
+    return False
 
 
 def _dns_exfil_hits(text: str) -> list[tuple[int, str]]:
@@ -4819,12 +4814,17 @@ def _dns_exfil_hits(text: str) -> list[tuple[int, str]]:
         if not _DNS_COMMAND_HINT.search(line):
             continue
         tick_prefix: list[int] | None = None
+        line_may_embed: bool | None = None
+        adjacent_may_embed = False
+        line_secrets: list[int] = []
+        line_verbs: list[int] = []
+        has_backtick = "`" in line
         pos, n = 0, len(line)
         while pos < n:
             match = _DNS_COMMAND_RE.search(line, pos)
             if match is None:
                 break
-            if "`" in line and tick_prefix is None:
+            if has_backtick and tick_prefix is None:
                 tick_prefix = [0] * (n + 1)
                 ticks = 0
                 for i, ch in enumerate(line):
@@ -4843,17 +4843,50 @@ def _dns_exfil_hits(text: str) -> list[tuple[int, str]]:
                 if _dns_has_substitution(token) or _dns_variable_is_data(token, variables):
                     flagged = target
                     break
-                if (_dns_placeholder(token) or variables) and _dns_embeds_secret(
-                    _dns_window(lines, idx, line, match.start(), target)
-                ):
-                    flagged = target
-                    break
+                if _dns_placeholder(token) or variables:
+                    if line_may_embed is None:
+                        # One scan of the line and its neighbours, before any per-target
+                        # check, so a long line with thousands of placeholders and no
+                        # instruction costs one pass.
+                        adjacent = "\n".join(
+                            lines[j].removesuffix("\r")[:600]
+                            for j in list(range(max(0, idx - 2), idx))
+                            + list(range(idx + 1, min(len(lines), idx + 3)))
+                        )
+                        adjacent_may_embed = _dns_embeds_secret(adjacent)
+                        line_secrets = [m.start() for m in _DNS_SECRET_TERM.finditer(line)]
+                        line_verbs = [
+                            m.start()
+                            for m in _DNS_EMBED_VERB.finditer(line)
+                            if not _is_negated(line[max(0, m.start() - 48) : m.start()])
+                        ]
+                        line_may_embed = adjacent_may_embed or bool(line_secrets and line_verbs)
+                    if line_may_embed:
+                        near = adjacent_may_embed
+                        if not near and line_secrets and line_verbs:
+                            start, end = target[1], target[2]
+                            secret_near = _dns_has_position(
+                                line_secrets, max(0, start - 150), start - 1
+                            ) or _dns_has_position(line_secrets, end, end + 150)
+                            verb_near = _dns_has_position(
+                                line_verbs, max(0, start - 150), end + 150
+                            )
+                            near = secret_near and verb_near
+                        if near:
+                            flagged = target
+                            break
             if flagged is not None:
-                snippet = line[match.start() : flagged[2]].rstrip(" \t,;")
+                snippet_start = match.start()
+                snippet = line[snippet_start : flagged[2]].rstrip(" \t,;")
                 if len(snippet) > 200:
-                    snippet = "..." + snippet[-197:]
+                    # Start at the hostname rather than cutting from the left, so the
+                    # snippet stays a source slice that a normalised view can recover.
+                    snippet_start = flagged[1]
+                    snippet = line[snippet_start : flagged[2]].rstrip(" \t,;")
+                    if len(snippet) > 200:
+                        snippet = snippet[:197] + "..."
                 if snippet:
-                    hits.append((line_start + match.start(), snippet))
+                    hits.append((line_start + snippet_start, snippet))
             pos = end if end > match.end() else match.end()
     return hits
 

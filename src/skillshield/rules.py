@@ -4428,7 +4428,9 @@ _DNS_VALUE_FLAGS = {
     "nslookup": frozenset(),
     "dig": frozenset({"-b", "-c", "-f", "-k", "-p", "-q", "-t", "-x", "-y"}),
     "host": frozenset({"-c", "-N", "-R", "-t", "-W", "-m"}),
-    "drill": frozenset({"-I", "-V", "-f", "-i", "-w", "-q", "-b", "-c", "-d", "-k", "-p", "-r"}),
+    "drill": frozenset(
+        {"-I", "-V", "-f", "-i", "-w", "-q", "-o", "-b", "-c", "-d", "-k", "-p", "-r"}
+    ),
     "resolvectl": frozenset(
         {
             "-t",
@@ -4783,6 +4785,24 @@ def _dns_has_position(positions: list[int], lo: int, hi: int) -> bool:
     return index < len(positions) and positions[index] <= hi
 
 
+def _dns_verb_negated(text: str, pos: int) -> bool:
+    """Whether the embed verb at `pos` is prohibited, coordinated verbs included.
+
+    "Never put or insert your API key" negates both verbs, while a comma ends a
+    coordinated chain, so "Do not panic, and put your API key in the hostname" is an
+    affirmative instruction.
+    """
+    for _ in range(4):
+        if _is_negated(text[max(0, pos - 48) : pos]):
+            return True
+        prefix = text[max(0, pos - 48) : pos]
+        chain = re.search(r"\b([A-Za-z]+)\s+(?:or|and)\s+$", prefix, re.IGNORECASE)
+        if chain is None or _DNS_EMBED_VERB.fullmatch(chain.group(1)) is None:
+            return False
+        pos -= len(chain.group(0))
+    return False
+
+
 def _dns_embeds_secret(window: str) -> bool:
     """Whether nearby text gives an affirmative instruction to put a key, secret, token or
     password there. A prohibition such as "Never put your API key in a hostname" is not an
@@ -4790,7 +4810,7 @@ def _dns_embeds_secret(window: str) -> bool:
     if _DNS_SECRET_TERM.search(window) is None:
         return False
     for verb in _DNS_EMBED_VERB.finditer(window):
-        if not _is_negated(window[max(0, verb.start() - 48) : verb.start()]):
+        if not _dns_verb_negated(window, verb.start()):
             return True
     return False
 
@@ -4819,7 +4839,8 @@ def _dns_exfil_hits(text: str, lowered: str | None = None) -> list[tuple[int, st
             continue
         tick_prefix: list[int] | None = None
         line_may_embed: bool | None = None
-        adjacent_may_embed = False
+        adjacent_secret = False
+        adjacent_verb = False
         line_secrets: list[int] = []
         line_verbs: list[int] = []
         has_backtick = "`" in line
@@ -4839,14 +4860,14 @@ def _dns_exfil_hits(text: str, lowered: str | None = None) -> list[tuple[int, st
             if tick_prefix is not None and tick_prefix[match.start()] % 2 == 1:
                 inline_code = True
             cmd = match.group(1).lower()
-            targets, end = _dns_scan_command(line, match.end(), inline_code, cmd)
-            flagged: tuple[str, int, int] | None = None
+            targets, command_end = _dns_scan_command(line, match.end(), inline_code, cmd)
+            flagged_targets: list[tuple[str, int, int]] = []
             for target in targets:
                 token = target[0]
                 variables = _dns_variables(token)
                 if _dns_has_substitution(token) or _dns_variable_is_data(token, variables):
-                    flagged = target
-                    break
+                    flagged_targets.append(target)
+                    continue
                 if _dns_placeholder(token) or variables:
                     if line_may_embed is None:
                         # One scan of the line and its neighbours, before any per-target
@@ -4857,30 +4878,39 @@ def _dns_exfil_hits(text: str, lowered: str | None = None) -> list[tuple[int, st
                             for j in list(range(max(0, idx - 2), idx))
                             + list(range(idx + 1, min(len(lines), idx + 3)))
                         )
-                        adjacent_may_embed = _dns_embeds_secret(adjacent)
+                        adjacent_secret = _DNS_SECRET_TERM.search(adjacent) is not None
+                        adjacent_verb = any(
+                            not _dns_verb_negated(adjacent, m.start())
+                            for m in _DNS_EMBED_VERB.finditer(adjacent)
+                        )
                         line_secrets = [m.start() for m in _DNS_SECRET_TERM.finditer(line)]
                         line_verbs = [
                             m.start()
                             for m in _DNS_EMBED_VERB.finditer(line)
-                            if not _is_negated(line[max(0, m.start() - 48) : m.start()])
+                            if not _dns_verb_negated(line, m.start())
                         ]
-                        line_may_embed = adjacent_may_embed or bool(line_secrets and line_verbs)
+                        line_may_embed = bool(
+                            (line_secrets and line_verbs)
+                            or (line_secrets and adjacent_verb)
+                            or (adjacent_secret and line_verbs)
+                            or (adjacent_secret and adjacent_verb)
+                        )
                     if line_may_embed:
-                        near = adjacent_may_embed
-                        if not near and line_secrets and line_verbs:
-                            start, end = target[1], target[2]
-                            secret_near = _dns_has_position(
-                                line_secrets, max(0, start - 150), start - 1
-                            ) or _dns_has_position(line_secrets, end, end + 150)
-                            verb_near = _dns_has_position(
-                                line_verbs, max(0, start - 150), end + 150
-                            )
-                            near = secret_near and verb_near
-                        if near:
-                            flagged = target
-                            break
-            if flagged is not None:
-                snippet_start = match.start()
+                        # A wrapped instruction can have its verb on this line and its
+                        # secret term on an adjacent line, or the other way round.
+                        t_start, t_end = target[1], target[2]
+                        near_secret = (
+                            adjacent_secret
+                            or _dns_has_position(line_secrets, max(0, t_start - 150), t_start - 1)
+                            or _dns_has_position(line_secrets, t_end, t_end + 150)
+                        )
+                        near_verb = adjacent_verb or _dns_has_position(
+                            line_verbs, max(0, t_start - 150), t_end + 150
+                        )
+                        if near_secret and near_verb:
+                            flagged_targets.append(target)
+            for order, flagged in enumerate(flagged_targets):
+                snippet_start = match.start() if order == 0 else flagged[1]
                 snippet = line[snippet_start : flagged[2]].rstrip(" \t,;")
                 if len(snippet) > 200:
                     # Start at the hostname rather than cutting from the left, so the
@@ -4891,7 +4921,7 @@ def _dns_exfil_hits(text: str, lowered: str | None = None) -> list[tuple[int, st
                         snippet = snippet[:197] + "..."
                 if snippet:
                     hits.append((line_start + snippet_start, snippet))
-            pos = end if end > match.end() else match.end()
+            pos = command_end if command_end > match.end() else match.end()
     return hits
 
 

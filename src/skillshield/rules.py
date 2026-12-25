@@ -6377,8 +6377,8 @@ def _call_arguments(after: str, depth: int) -> str:
 
 # The quote after sh -c opens a script, which is run, not a text argument.
 _SHELL_SCRIPT_BEFORE = re.compile(r"\b(?:ba|z|da|k)?sh(?:[ \t]+-[\w-]+)*[ \t]+-\w*c[ \t]+\\?$")
-# In echo sh -c "...", the shell is only text to print.
-_PRINTED_BEFORE = re.compile(r"\b(?:echo|printf)[ \t][^;&|(`\n]*$")
+# In echo sh -c "..." and grep sh -c "...", the shell is only text to print or to look for.
+_TEXT_COMMAND_BEFORE = re.compile(r"\b(?:echo|printf|[ef]?grep|rg|man)[ \t][^;&|(`\n]*$")
 _CONTRACTION = re.compile(r"(?<=\w)'(?:t|s|d|m|re|ve|ll)\b", re.IGNORECASE)
 
 
@@ -6399,7 +6399,7 @@ def _opens_shell_script(text: str, quote: int) -> bool:
     """Whether the quote at this position opens the script of sh -c."""
     start = max(0, quote - 40)
     shell = _SHELL_SCRIPT_BEFORE.search(text[start:quote])
-    return bool(shell) and not _PRINTED_BEFORE.search(text[: start + shell.start()])
+    return bool(shell) and not _TEXT_COMMAND_BEFORE.search(text[: start + shell.start()])
 
 
 def _inside_shell_quotes(text: str, end: int) -> bool:
@@ -6440,9 +6440,8 @@ def _writes_at(before: str, after: str, path: str) -> bool:
         return False
     redirect = _REDIRECT_BEFORE.search(before)
     # A > inside quotes is text: echo "> ~/.bashrc is read by bash" > notes.txt.
-    # The quote can close right after the file name: echo foo'bar > ~/.bashrc'.
-    closing = re.match(r"[^\s`;&|]*", after).group()
-    if redirect and _inside_shell_quotes(line + path + closing, start + redirect.start()):
+    # The quote can close after the file name: echo foo'bar > ~/.bashrc more text'.
+    if redirect and _inside_shell_quotes(line + path + after, start + redirect.start()):
         redirect = None
     # A line that starts with > is a quoted block, not a command that writes. A tee at the
     # start of a line still writes.

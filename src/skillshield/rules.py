@@ -6272,8 +6272,10 @@ _PATH_BACKWARDS = re.compile(r"[^ \t\r\n'\"`;&|<>=(,]*")
 # The text on the line before the file name: a redirect into it, a tee, an in-place edit,
 # or a call that writes a file. A command that only reads the file (cat, grep, source,
 # less) leaves no such text, so documentation that names these files is not flagged.
-# The arrow in "link -> ~/.bashrc" is no redirect.
-_REDIRECT_BEFORE = re.compile(r"(?:(?<![->])&?>>?|\btee\b(?:[ \t]+-{1,2}[\w-]+)*)[ \t]*['\"]?$")
+# The arrow in "link -> ~/.bashrc" is no redirect. The shell reads "echo a-> file" as one.
+_REDIRECT_BEFORE = re.compile(
+    r"(?:(?<!>)(?<!\s-)(?<!\s--)&?>>?|\btee\b(?:[ \t]+-[\w-]+)*)[ \t]*['\"]?$"
+)
 _SED_IN_PLACE = re.compile(
     r"\bsed\b[^\n]{0,300}?[ \t](?:-[A-Za-z]*i(?:[.][\w]*)?|--in-place(?:=[\w]*)?)(?=[ \t'\"]|$)"
 )
@@ -6373,35 +6375,55 @@ def _call_arguments(after: str, depth: int) -> str:
     return after
 
 
-def _inside_shell_quotes(text: str) -> bool:
-    """Whether the end of this text is inside a quoted string.
+# The quote after sh -c opens a script, which is run, not a text argument.
+_SHELL_SCRIPT_BEFORE = re.compile(r"\b(?:ba|z|da|k)?sh(?:[ \t]+-[\w-]+)*[ \t]+-\w*c[ \t]+\\?$")
+# The apostrophe in "don't" and "users' files", not the quote in foo'bar baz'.
+_APOSTROPHE = re.compile(r"(?<=\w)'(?:(?:t|s|d|m|re|ve|ll)\b|(?![^']*')|[\s;&|)])", re.IGNORECASE)
 
-    A backtick opens none: it marks inline code. Nor does the apostrophe in "don't".
+
+def _opens_shell_script(text: str, quote: int) -> bool:
+    """Whether the quote at this position opens the script of sh -c."""
+    return bool(_SHELL_SCRIPT_BEFORE.search(text[max(0, quote - 40) : quote]))
+
+
+def _inside_shell_quotes(text: str) -> bool:
+    """Whether the end of this text is inside a quoted argument.
+
+    A backtick opens none: it marks inline code. Nor does an apostrophe, or the quote that
+    opens the script of sh -c.
     """
-    quote = previous = ""
-    for char in text:
+    quote = script = ""
+    for index, char in enumerate(text):
+        if char not in "'\"":
+            continue
         if quote:
             if char == quote:
                 quote = ""
-        elif char == '"' or (char == "'" and not previous.isalnum()):
+        elif script and text[index - 1] == "\\":
+            continue
+        elif char == script:
+            script = ""
+        elif _opens_shell_script(text, index):
+            script = char
+        elif char == '"' or not _APOSTROPHE.match(text, index):
             quote = char
-        previous = char
     return bool(quote)
 
 
 def _writes_at(before: str, after: str, path: str) -> bool:
     """Whether the text either side of a file name, in its own command, writes to that file."""
     # Cut at the last break outside quotes: sed 's/a/b|c/' keeps its | inside the command.
-    for brk in reversed(list(_COMMAND_BREAK.finditer(before))):
-        head = before[: brk.start()]
-        if not _inside_shell_quotes(head):
-            before = before[brk.end() :]
+    line, start = before, 0
+    for brk in reversed(list(_COMMAND_BREAK.finditer(line))):
+        if not _inside_shell_quotes(line[: brk.start()]):
+            start = brk.end()
+            before = line[start:]
             break
     if _SED_EXPRESSION.match(path) and re.search(r"\bsed\b", before):
         return False
     redirect = _REDIRECT_BEFORE.search(before)
     # A > inside quotes is text: echo "> ~/.bashrc is read by bash" > notes.txt.
-    if redirect and _inside_shell_quotes(before[: redirect.start()]):
+    if redirect and _inside_shell_quotes(line[: start + redirect.start()]):
         redirect = None
     # A line that starts with > is a quoted block, not a command that writes. A tee at the
     # start of a line still writes.
@@ -6608,8 +6630,7 @@ _AUTOSTART_CODE = re.compile(r"`[^`\n]*`")
 _AUTOSTART_NUMBER = re.compile(r"^[ \t]*\d+[.)][ \t]+")
 # A closed quotation. The apostrophe in "don't" opens none.
 _AUTOSTART_QUOTED = r"(?<!\w)'[^'`\n]*'|\"[^\"`\n]*\""
-# The script of sh -c '...' is a command, not an argument.
-_AUTOSTART_QUOTATION = re.compile(rf"(?<!sh -c )(?:{_AUTOSTART_QUOTED})")
+_AUTOSTART_QUOTATION = re.compile(_AUTOSTART_QUOTED)
 # A command the text forbids: "Never run `echo helper > /etc/cron.d/helper`". Without the
 # backticks it ends at the next command or sentence. A pipeline is one command.
 _AUTOSTART_FORBIDDEN = re.compile(
@@ -6633,8 +6654,13 @@ def _autostart_instruction(before: str) -> bool:
 def _autostart_copy(before: str, after: str) -> bool:
     """Whether the command around a place copies or downloads a file into it."""
     # Quoted text is an argument: curl 'https://example.com/a;b' is one command, and
-    # grep 'curl a' is not a download.
-    unquoted = _AUTOSTART_QUOTATION.sub(lambda quoted: "_" * len(quoted[0]), before)
+    # grep 'curl a' is not a download. The script of sh -c '...' is a command.
+    unquoted = _AUTOSTART_QUOTATION.sub(
+        lambda quoted: (
+            quoted[0] if _opens_shell_script(before, quoted.start()) else "_" * len(quoted[0])
+        ),
+        before,
+    )
     command = _COMMAND_BREAK.split(unquoted)[-1]
     if _AUTOSTART_OUTPUT_OPTION.search(command[-24:]):
         verb = _AUTOSTART_DOWNLOAD.search(command)

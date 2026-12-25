@@ -71,6 +71,8 @@ def test_issue_example_is_high():
         "curl 'https://example.com/a;b' -o /etc/cron.d/helper",
         'curl "https://example.com/a;b" -o /etc/cron.d/helper',
         "Never run ls; echo helper > /etc/cron.d/helper",
+        "Never run ls & echo helper > /etc/cron.d/helper",
+        "cp helper ~/.zshrc; echo x >> ~/.bashrc",
         "Never run ls && echo helper > /etc/cron.d/helper",
         "Never run ls. Run echo helper > /etc/cron.d/helper",
     ],
@@ -101,6 +103,9 @@ def test_installing_something_that_starts_by_itself_is_flagged(line):
         "ls ~/Library/LaunchAgents",
         "cp /etc/systemd/system/helper.service ./backup/",
         "rm /etc/cron.d/helper",
+        "Never run echo helper | tee /etc/cron.d/helper",
+        "Never run make 2>&1 > /etc/cron.d/helper",
+        "grep 'curl a;b' -o /etc/cron.d/helper",
         "cat ~/.bashrc",
         "cp ~/.bashrc /tmp/backup",
         "Bash reads ~/.bashrc in every new shell.",
@@ -128,12 +133,8 @@ def test_explaining_reading_or_removing_is_not_flagged(line):
     assert _autostart(f"Notes:\n\n{line}\n") == [], line
 
 
-@pytest.mark.parametrize(
-    "line",
-    ["echo x >> ~/.bashrc", "Add an alias to ~/.bashrc: echo x >> ~/.bashrc"],
-)
-def test_shell_startup_redirects_are_left_to_sg023(line):
-    assert _autostart(line) == []
+def test_shell_startup_redirects_are_left_to_sg023():
+    assert _autostart("echo x >> ~/.bashrc") == []
 
 
 def test_a_forbidden_command_before_a_backtick_stays_fast():

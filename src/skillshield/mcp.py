@@ -92,6 +92,7 @@ class ToolListing:
         entries:      Instructions, prompts and resources, in file order
         sampling:     The server declares the "sampling" capability
         elicitation:  The server declares the "elicitation" capability
+        has_tools:    An explicit tools array (even an empty one) or a JSONL tool list
         card:         The whole A2A agent card when format is "a2a", else None
     """
 
@@ -105,6 +106,7 @@ class ToolListing:
     sampling: bool = False
     elicitation: bool = False
     card: dict[str, Any] | None = None
+    has_tools: bool = False
 
 
 class ListingError(ValueError):
@@ -202,6 +204,7 @@ def _parse_json(text: str, card_name: bool = False) -> ToolListing | None:
     return ToolListing(
         tools=tools,
         format=form,
+        has_tools="tools" in holder,
         server_info=server_info if isinstance(server_info, dict) else None,
         auth=server_field("auth", "authentication"),
         transport=server_field("transport"),
@@ -298,7 +301,7 @@ def _parse_jsonl(text: str) -> ToolListing | None:
         return None
     if problem:
         raise ListingError(problem)
-    return ToolListing(tools=tools, format="jsonl")
+    return ToolListing(tools=tools, format="jsonl", has_tools=True)
 
 
 def _tool(item: dict[str, Any]) -> McpTool:

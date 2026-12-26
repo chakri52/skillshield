@@ -15,6 +15,8 @@ skillshield accept docs/ --reason "..."    # accept the findings in docs/ after 
 skillshield rules                          # list all rules
 skillshield lock ./skills/                 # record a hash of every file in each skill
 skillshield verify ./skills/               # report what changed since the lock
+skillshield lock tools.json -o tools.lock  # record the tools in a saved MCP listing
+skillshield verify tools.json --lock tools.lock
 skillshield lock --folder my-agent/        # lock a folder with no SKILL.md as one unit
 skillshield --version
 ```
@@ -67,6 +69,8 @@ An [Agent Plugins](https://agent-plugins.org/) plugin, a folder with a `plugin.j
 ```
 
 `skills` lists only the skills with a change, and `declared` appears only when something the skill declares changed: `tools_added` and `tools_removed` list tool names, `name` and `description` give `locked` and `current` (`null` when the field is absent), and `severity` is `HIGH` when a tool was added. A lock written before SkillShield recorded `declared` is compared by its files only; lock again to record it. A skill found under another spelling of its locked path, through a symbolic link or in another case, is reported under the locked path. A newer SkillShield can give a skill another risk level with no file changed, because its rules changed; the text report then names both versions (`locked` is `null` in JSON if the lock does not record one), and running `skillshield lock` again after a review records the new level. The lock hashes raw bytes, so a checkout that rewrites line endings (Git's `core.autocrlf` on Windows) reports text files as changed; lock and verify on the same kind of checkout, or set line endings in `.gitattributes`.
+
+For a [saved MCP tool listing](mcp.md#check-for-changes-after-review), `lock` records the tool names and fingerprints in a separate `tools` map. Pass the next saved listing to `verify` to see which tools were added or removed and whose descriptions or input schemas changed.
 
 `skillshield rules --format json` lists every rule's `id`, `name`, `severity`, `tags`, `description` and `remediation` as a JSON array. `--format text` preserves the default rules listing.
 
@@ -192,8 +196,8 @@ This text has prompt injection and a URL but no file system access, so SG-011 do
 | `skillshield scan` on a directory | at least one file reaches `--fail-on` (HIGH by default) | the path does not exist, or any file cannot be read | 0 |
 | `skillshield scan --installed` | at least one file reaches `--fail-on` (HIGH by default) | any file or folder cannot be read (missing locations are skipped) | 0 |
 | `skillshield check` | there is at least one finding | | 0 |
-| `skillshield lock` | | the path does not exist, it holds no skills, or a file or directory in a skill cannot be read or scanned | 0 |
-| `skillshield verify` | a file, a skill or a risk level changed since the lock | the lock file is missing, cannot be read, is not valid JSON or has an unsupported `lock_version`; the path does not exist or holds no skills and none are locked under it, or it is inside a locked skill; or a file or directory in a skill cannot be read or scanned | 0 |
+| `skillshield lock` | | the path does not exist, a directory holds no skills, a listing is invalid, or a file or directory in a skill cannot be read or scanned | 0 |
+| `skillshield verify` | a file, a skill, a risk level or an MCP tool changed since the lock | a listing is invalid or the lock file is missing, cannot be read, is not valid JSON or has an unsupported `lock_version`; the path does not exist or holds no skills and none are locked under it, or it is inside a locked skill; or a file or directory in a skill cannot be read or scanned | 0 |
 
 With the default threshold, a directory scan with only HIGH findings exits 1, the same as a single-file scan. A file that cannot be read gets the level ERROR: on its own it exits 2, so CI does not mistake it for a clean pass. In a directory scan, unreadable files exit 2: they are counted as `Unreadable` (`errors` in JSON) and listed with their error; they do not count as flagged or towards the flag rate. A subfolder the scan cannot open is reported the same way, in directory scans and with `--installed`.
 

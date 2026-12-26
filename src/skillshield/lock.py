@@ -1,10 +1,11 @@
-"""Record a hash of every file in each skill, and report what changed since."""
+"""Lock skills or a saved MCP tool listing, and report what changed since."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 import secrets
 import stat
 from datetime import datetime, timezone
@@ -13,6 +14,7 @@ from pathlib import Path
 from skillshield import __version__
 from skillshield.ci import _is_scanned, highest_level
 from skillshield.frontmatter import declared_tools, parse_frontmatter
+from skillshield.mcp import parse_listing
 from skillshield.scanner import COMPILED_PYTHON_EXTENSIONS, SkillScanner, _dir_is_skipped
 
 LOCK_VERSION = 1
@@ -265,6 +267,73 @@ def _is_declared(declared: object) -> bool:
     )
 
 
+def _fingerprint(value: object) -> str:
+    data = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return "sha256:" + hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def build_tool_lock(target: Path) -> dict:
+    """Fingerprint the fields an agent reads, keeping no description or schema text."""
+    if not stat.S_ISREG(target.stat().st_mode):
+        raise LockError(f"{target} is not a regular file")
+    try:
+        listing = parse_listing(target.read_text(encoding="utf-8"), target.suffix, target.name)
+        if listing is None or not listing.has_tools:
+            raise LockError(f"{target} is not an MCP tool listing")
+        tools = {}
+        for tool in listing.tools:
+            if not tool.name.strip() or tool.name in tools:
+                raise LockError(f"{target} has an empty or duplicate tool name: {tool.name!r}")
+            if "description" in tool.raw and tool.description is None:
+                raise LockError(f"{target}: invalid description for {tool.name!r}")
+            if "inputSchema" in tool.raw and tool.input_schema is None:
+                raise LockError(f"{target}: invalid inputSchema for {tool.name!r}")
+            description = _fingerprint(tool.description)
+            schema = _fingerprint(tool.input_schema)
+            tools[tool.name] = {
+                "fingerprint": _fingerprint([tool.name, description, schema]),
+                "description": description,
+                "inputSchema": schema,
+            }
+    except (ValueError, RecursionError) as exc:
+        raise LockError(f"could not read tool listing {target}: {exc}") from exc
+    return {
+        "lock_version": LOCK_VERSION,
+        "skillshield_version": __version__,
+        "locked_at": _now(),
+        "tools": tools,
+    }
+
+
+def _is_tool_entry(name: str, entry: object) -> bool:
+    if not name.strip() or not isinstance(entry, dict):
+        return False
+    for part in ("description", "inputSchema"):
+        digest = entry.get(part)
+        if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            return False
+    return entry.get("fingerprint") == _fingerprint(
+        [name, entry["description"], entry["inputSchema"]]
+    )
+
+
+def _compare_tools(old: dict, new: dict) -> dict:
+    changes = {}
+    for name in sorted(old.keys() | new.keys()):
+        if name not in old:
+            changes[name] = {"change": "added", "severity": "HIGH"}
+        elif name not in new:
+            changes[name] = {"change": "removed", "severity": "MEDIUM"}
+        elif old[name]["fingerprint"] != new[name]["fingerprint"]:
+            parts = [k for k in ("description", "inputSchema") if old[name][k] != new[name][k]]
+            changes[name] = {
+                "change": "changed",
+                "parts": parts,
+                "severity": "HIGH" if "description" in parts else "MEDIUM",
+            }
+    return {"changed": bool(changes), "tools": changes}
+
+
 def _is_skill_entry(entry: object) -> bool:
     return (
         isinstance(entry, dict)
@@ -306,14 +375,23 @@ def read_lock(lock_file: Path) -> dict:
         raise LockError(
             f"{lock_file} has lock_version {version!r}; this skillshield reads {LOCK_VERSION}"
         )
+    if not isinstance(data.get("skillshield_version", ""), str):
+        raise LockError(f"{lock_file} is not a skillshield lock file")
+    if "tools" in data:
+        tools = data["tools"]
+        if (
+            "skills" in data
+            or not isinstance(tools, dict)
+            or not all(_is_tool_entry(name, entry) for name, entry in tools.items())
+        ):
+            raise LockError(f"{lock_file} is not a skillshield tool lock file")
+        return data
     skills = data.get("skills")
     if (
         not isinstance(skills, dict)
         or not all(map(_is_skill_entry, skills.values()))
         or any("\0" in key for key in skills)
     ):
-        raise LockError(f"{lock_file} is not a skillshield lock file")
-    if not isinstance(data.get("skillshield_version", ""), str):
         raise LockError(f"{lock_file} is not a skillshield lock file")
     return data
 
@@ -495,12 +573,14 @@ def _lock_spelling(root: str, locked_paths: list[str]) -> str:
 
 
 def verify(target: Path, lock_file: Path) -> dict:
-    """Lock the skills under target again and compare them with lock_file.
+    """Compare a saved MCP listing or the skills under target with lock_file.
 
     Only locked skills under target are compared, so verifying one skill of a
     locked folder does not report the others as missing.
     """
     locked = read_lock(lock_file)
+    if "tools" in locked:
+        return _compare_tools(locked["tools"], build_tool_lock(target)["tools"])
     lock_dir = os.path.dirname(os.path.abspath(lock_file))
     paths = {key: os.path.abspath(os.path.join(lock_dir, key)) for key in locked["skills"]}
     root = os.path.abspath(target)

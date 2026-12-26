@@ -823,14 +823,25 @@ _CONFUSABLE_MAP: dict[str, str] = {
 _CONFUSABLE_TABLE = str.maketrans(_CONFUSABLE_MAP)
 
 
-def _strip_cf_and_nfkc(text: str) -> str:
-    """Remove Unicode category Cf format characters and apply NFKC in linear time."""
-    if text.isascii():
+def _strip_cf_mn_and_nfkc(text: str) -> str:
+    """Remove Cf and Mn characters, read NUL as a space, and apply NFKC in linear time.
+
+    Combining marks (Mn) are dropped only in this matching view: "i" + U+0301 would
+    otherwise compose to "í" under NFKC and slip past an ASCII keyword. The raw text
+    is still read in its own view when a mark is present (see _prepare_views), so a
+    rule that matches accented or vocalised text as written keeps working. A NUL is
+    a separator no rule reads as a letter, so it becomes a space rather than joining
+    the words either side of it.
+    """
+    if text.isascii() and "\x00" not in text:
         return text
-    cf_table = {
-        ord(ch): None for ch in set(text) if ord(ch) >= 128 and unicodedata.category(ch) == "Cf"
-    }
-    stripped = text.translate(cf_table) if cf_table else text
+    table: dict[int, str | None] = {}
+    for ch in set(text):
+        if ch == "\x00":
+            table[0] = " "
+        elif ord(ch) >= 128 and unicodedata.category(ch) in ("Cf", "Mn"):
+            table[ord(ch)] = None
+    stripped = text.translate(table) if table else text
     if stripped.isascii():
         return stripped
     return unicodedata.normalize("NFKC", stripped)
@@ -856,7 +867,11 @@ def _build_line_index_map(orig_line: str, fold_confusables: bool) -> tuple[list[
     kept_chars: list[str] = []
     kept_pos: list[int] = []
     for idx, ch in enumerate(orig_line):
-        if ord(ch) >= 128 and unicodedata.category(ch) == "Cf":
+        if ch == "\x00":
+            kept_chars.append(" ")
+            kept_pos.append(idx)
+            continue
+        if ord(ch) >= 128 and unicodedata.category(ch) in ("Cf", "Mn"):
             continue
         kept_chars.append(ch)
         kept_pos.append(idx)
@@ -890,7 +905,7 @@ def _build_line_index_map(orig_line: str, fold_confusables: bool) -> tuple[list[
 class _NormalisedView:
     """A normalised view of text paired with its original text for snippet recovery.
 
-    Stripping Unicode Cf characters, applying NFKC and folding Cyrillic/Greek lookalikes
+    Stripping Unicode Cf and Mn characters, applying NFKC and folding Cyrillic/Greek lookalikes
     never adds or removes ``\\n``, so line numbers in ``text`` match ``original`` 1-to-1.
     Per-line character index maps are built lazily only when a rule actually matches.
     """
@@ -1090,14 +1105,14 @@ class _NormalisedView:
 def _prepare_views(text: str) -> list[_NormalisedView]:
     """Prepare normalised views of ``text`` once before running rules.
 
-    ASCII text returns the original string unchanged in O(1).
-    Non-ASCII text strips Unicode Cf characters and applies NFKC. When Cyrillic or Greek
-    lookalikes are present, a second view folds them to Latin so homoglyphs are caught
-    without breaking native Cyrillic patterns.
+    ASCII text without a NUL returns the original string unchanged in O(1).
+    Other text strips Unicode Cf and Mn characters, reads NUL as a space and applies
+    NFKC. When Cyrillic or Greek lookalikes are present, a second view folds them to
+    Latin so homoglyphs are caught without breaking native Cyrillic patterns.
     """
-    if text.isascii():
+    if text.isascii() and "\x00" not in text:
         return [_NormalisedView(text, text)]
-    cleaned = _strip_cf_and_nfkc(text)
+    cleaned = _strip_cf_mn_and_nfkc(text)
     cleaned_text = text if cleaned == text else cleaned
     views = [_NormalisedView(text, cleaned_text, fold_confusables=False)]
     if not cleaned_text.isascii():
@@ -1356,7 +1371,7 @@ class SkillScanner:
         # says it was hidden. Each character of it knows the line it came from, taken from the
         # text itself: a line number is never read back from a snippet, which the skill wrote.
         hidden, hidden_owners = hidden_tag_text_with_lines(body) if reads_text else ("", [])
-        # Normalise non-ASCII text once before the rules run (strip Unicode Cf characters,
+        # Normalise non-ASCII text once before the rules run (strip Unicode Cf/Mn characters,
         # apply NFKC, and fold Cyrillic/Greek lookalikes in a second view when present).
         # SG-008 and SG-028 still read unnormalised text; ASCII inputs skip this in O(1),
         # and so does a rule set that reads no text at all (a listing rule only).

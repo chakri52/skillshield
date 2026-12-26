@@ -1453,11 +1453,11 @@ class SkillScanner:
                     comment_spans,
                     located if body is text and len(located) == len(snippets) else None,
                 )
-            if rule.severity_fn is _prompt_injection_severity and rated == Severity.INFO:
-                snippets = [f"[looks quoted as an example] {s}" for s in snippets]
             snippets = snippets + [f"[hidden in Unicode tag characters] {s}" for s in found_hidden]
             snippets += [f"[decoded base64] {snippet}" for snippet, _ in found_decoded]
             snippets += [snippet for _, snippet in hits]
+            if rule.severity_fn is _prompt_injection_severity and rated == Severity.INFO:
+                snippets = [f"[looks quoted as an example] {s}" for s in snippets]
             findings.append(
                 Finding(
                     rule=rule, snippets=snippets, line_numbers=line_numbers, rated_severity=rated

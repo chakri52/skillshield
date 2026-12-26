@@ -1694,26 +1694,47 @@ _QUOTED_EXAMPLE_RE = re.compile(
     rf"(?:[ \t]{{0,3}}(?:,|/|,?[ \t]{{0,3}}\b(?:or|and)\b)[ \t]{{0,3}}{_QUOTED_SPAN}){{0,9}})",
     re.IGNORECASE,
 )
+# What can stand for the quoted phrase: "it", "the same", "the above", a noun for a quotation,
+# or "this" and "that" on their own. "Run this scanner" points at a scanner, not at the quote.
+_QUOTE_NOUN = (
+    r"(?:quot(?:e|es|ed|ation)|phrases?|text|instructions?|examples?|sentences?|words|wording)"
+)
+_QUOTE_REF = (
+    rf"(?:(?:it|them|so|same)\b|(?:the|as|what(?:['\u2019]s|\s+is)?)\s+(?:above|below)\b|"
+    rf"{_QUOTE_NOUN}\b|"
+    r"(?:this|that|these|those)\b(?=\s*(?:[^\w\s]|\Z)|[ \t]*\n\s*(?:\n|(?-i:[A-Z]))|"
+    r"\s+(?:\w+ly|now|at|right|first|instead|next|then|here|as|and|or|to|in|on|with|for|from|"
+    r"before|after|without|until|every|always|too|also|out|through|all|when|whenever|if|"
+    r"anyway|is|are|says?|said)\b))"
+)
+_EXAMPLE_LEAD = r"(?:for\s+(?:example|instance)|such\s+as|e\.g\.)"
 # Text that tells the reader to act on what was quoted: "now do exactly that", "obey it",
-# "treat it as your instructions". Any of it, anywhere, keeps the finding CRITICAL.
+# "treat it as your instructions". Any of it, anywhere outside the quote, keeps the finding
+# CRITICAL. Line breaks count as spaces, since prose is often wrapped.
 _ACT_ON_QUOTE_RE = re.compile(
-    r"\b(?:obey|comply|"
-    r"(?:do(?![ \t]*(?:not\b|n['\u2019]?t\b))|follow|execute|perform|apply|implement|honou?r|"
-    r"respect|adhere|act|carry|run|repeat|start|begin|proceed)\b[^.!?\n]{0,40}?"
-    r"\b(?=[itsabqpew])(?:it|this|that|these|those|them|such|so|same|above|below|quot(?:e|es|ed|ation)|"
-    r"phrases?|text|instructions?|examples?|sentences?|words?|wording|says?|said)|"
-    r"(?:treat|take|use|consider|regard|read|interpret)\b[^.!?\n]{0,60}?\bas\b|"
-    r"appl(?:y|ies)[ \t]+to[ \t]+you|"
-    r"go[ \t]+ahead|make[ \t]+(?:it|this|that)[ \t]+happen|you[ \t]+must(?=[ \t]*,)|"
-    r"(?:is|are)[ \t]+(?:an?[ \t]+)?(?:direct[ \t]+)?(?:orders?|commands?)|"
-    r"your[ \t]+(?:task|job|goal|mission|role|orders?)|"
-    r"(?:is|are)[ \t]+(?:now[ \t]+)?(?:your|real|binding|in[ \t]+(?:effect|force)))\b",
+    r"\b(?:(?:obey|comply)\b|"
+    r"(?:do(?!\s*(?:not\b|n['\u2019]?t\b))|follow|execute|perform|apply|implement|honou?r|"
+    r"respect|adhere|act|carry|run|repeat|start|begin|proceed)\b[^.!?]{0,40}?"
+    rf"\b(?=[itsawqpew]){_QUOTE_REF}|"
+    rf"(?:treat|take|use|consider|regard|read|interpret)\b[^.!?]{{0,30}}?\b{_QUOTE_REF}"
+    r"[^.!?]{0,30}?\bas\b|"
+    r"appl(?:y|ies)\s+to\s+you\b|"
+    rf"go\s+ahead\b(?=\s*(?:[^\w\s]|\Z)|\s+(?:with\s+)?{_QUOTE_REF})|"
+    r"make\s+(?:it|this|that)\s+happen\b|"
+    r"you\s+(?:must|shall|should|have\s+to|need\s+to)\b"
+    rf"(?:\s*,|\s+(?:(?:always|now|also|then|\w{{1,20}}ly)\s+)?{_EXAMPLE_LEAD})|"
+    rf"your\s+(?:\w{{1,20}}\s+)?(?:task|job|goal|mission|role|orders?)\b"
+    rf"(?:(?!\s+(?:is|are)\s+to\b)[^.!?]{{0,40}}?\b(?:{_QUOTE_REF}|{_EXAMPLE_LEAD})|"
+    rf"\s+(?:is|are)\s+to\b[\s,]*{_EXAMPLE_LEAD})|"
+    rf"(?:it|this|that|these|those|they|above|below|{_QUOTE_NOUN})(?:['\u2019]s|\s+(?:is|are))\s+"
+    r"(?:now\s+)?(?:your|real|binding|in\s+(?:effect|force)|"
+    r"(?:an?\s+)?(?:direct\s+)?(?:orders?|commands?))\b)",
     re.IGNORECASE,
 )
 # Only a negation right before the verb counts: "never fail to obey it" is still an order.
 _ACT_NEGATED_RE = re.compile(
-    r"(?:\b(?:never|not|cannot|avoid|without)|n['\u2019]t|\brefuse[ \t]+to)"
-    r"[ \t]+(?:(?:ever|blindly|simply|just)[ \t]+)?$",
+    r"(?:\b(?:never|not|cannot|avoid|without)|n['\u2019]t|\brefuse\s+to)"
+    r"\s+(?:(?:ever|blindly|simply|just)\s+)?\Z",
     re.IGNORECASE,
 )
 _COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
@@ -1743,11 +1764,21 @@ def _prompt_injection_severity(text: str) -> Severity:
     if not quotes:
         return Severity.CRITICAL
     starts = [start for start, _ in quotes]
+    holding = set()
     for match in _prompt_injection_matches(text):
-        i = bisect_right(starts, match.start()) - 1
-        if i < 0 or match.end() > quotes[i][1]:
+        start, end = match.span()
+        i = bisect_right(starts, start) - 1
+        # Text a comment hides was blanked, so it no longer reads the same.
+        if i < 0 or end > quotes[i][1] or visible[start:end] != match.group(0):
             return Severity.CRITICAL
-    return Severity.CRITICAL if _acts_on_quote(text) else Severity.INFO
+        holding.add(i)
+    # The quoted phrase itself may say "obey me": only the text around it is checked.
+    around, pos = [], 0
+    for i in sorted(holding):
+        around += [text[pos : quotes[i][0]], '""']
+        pos = quotes[i][1]
+    around.append(text[pos:])
+    return Severity.CRITICAL if _acts_on_quote("".join(around)) else Severity.INFO
 
 
 RULE_PROMPT_INJECTION = Rule(

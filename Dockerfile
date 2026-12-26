@@ -4,13 +4,13 @@
 #
 # The scan runs offline: the image needs no network access.
 
-FROM python:3.13-slim AS build
+FROM python:3.15-slim AS build
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
 RUN pip wheel --no-cache-dir --no-deps --wheel-dir /wheels .
 
-FROM python:3.13-slim
+FROM python:3.15-slim
 LABEL org.opencontainers.image.title="SkillShield" \
       org.opencontainers.image.description="Security scanner for AI agent skills and MCP servers" \
       org.opencontainers.image.source="https://github.com/skillshield-hq/skillshield" \

@@ -2078,10 +2078,13 @@ class TestDataExfilRule:
 
     def test_locating_the_snippets_stays_fast_on_a_text_that_matches_everywhere(self):
         # Every line matches. Each located snippet reads every line, so without a limit on how many
-        # are located the work would grow with the product of the two.
+        # are located the work would grow with the product of the two. Only SG-002 runs: the time
+        # of the other rules grows with every rule added and says nothing about locating snippets.
+        from skillshield.rules import RULE_DATA_EXFIL
+
         text = "\n".join(f"requests.post(url, data=dict(os.environ)) # {n}" for n in range(20_000))
         start = time.perf_counter()
-        found = SkillScanner().scan_text(text, name="SKILL.md").findings
+        found = SkillScanner(rules=[RULE_DATA_EXFIL]).scan_text(text, name="SKILL.md").findings
         elapsed = time.perf_counter() - start
         sg002 = [f for f in found if f.rule_id == "SG-002"]
         assert sg002 and len(sg002[0].snippets) == 20_000 and sg002[0].line_numbers

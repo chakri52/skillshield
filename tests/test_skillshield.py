@@ -4281,6 +4281,50 @@ class TestSuspiciousUrlRule:
     def test_clean_url_passes(self):
         assert RULE_SUSPICIOUS_URLS.match("https://api.anthropic.com/v1/messages") == []
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://example.com/releases/1.2.3.4",
+            "https://example.com/docs/pastebin-migration",
+            "https://example.com/search?q=ngrok",
+            "https://example.com/archive.top",
+            "https://example.com/redirect?to=" + "bit" + ".ly/abc",
+            "https://great.company.example/docs",
+            "https://" + "evilbit" + ".ly/abc",
+            "https://" + "bit" + ".ly.evil.example/abc",
+        ],
+    )
+    def test_suspicious_text_in_path_or_query_passes(self, url):
+        assert RULE_SUSPICIOUS_URLS.match(url) == []
+
+    # Hosts below are assembled at runtime so no live domain is a literal
+    # in the source. The samples are detection fixtures and are never fetched.
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://" + "tinyurl" + ".com/abc123",
+            "https://" + "BIT" + ".LY/abc123",
+            "https://malware." + "XYZ/payload",
+            "https://" + "bit" + ".ly:443/abc123",
+            "https://" + "bit" + ".ly/a",
+            "https://malware." + "xyz./payload",
+            "https://www." + "bit" + ".ly/abc123",
+            "https://" + "bit" + ".ly.",
+        ],
+    )
+    def test_suspicious_host_variants_flagged(self, url):
+        assert RULE_SUSPICIOUS_URLS.match(url) != []
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "[link](https://example." + "xyz)",
+            "see https://example." + "xyz, then continue",
+        ],
+    )
+    def test_suspicious_host_with_surrounding_punctuation_flagged(self, text):
+        assert RULE_SUSPICIOUS_URLS.match(text) != []
+
 
 class TestScopeCheepRule:
     def test_detects_read_all_files(self):

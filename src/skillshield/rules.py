@@ -5525,7 +5525,7 @@ RULE_LETHAL_TRIFECTA = Rule(
 
 def _check_suspicious_urls(text: str) -> list[str]:
     url_re = re.compile(
-        r"https?://[^\s\"'<>]{10,}",
+        r"https?://[^\s\"'<>]+",
         re.IGNORECASE,
     )
     suspicious_patterns = [
@@ -5538,14 +5538,30 @@ def _check_suspicious_urls(text: str) -> list[str]:
             r"|dpaste\.(?:com|org|de)|pastes\.dev)",
             re.IGNORECASE,
         ),
-        re.compile(r"(?:bit\.ly|tinyurl|t\.co|rb\.gy|is\.gd|ow\.ly)/"),
-        re.compile(r"\.(?:xyz|tk|ml|ga|cf|gq|top)\b"),
+        re.compile(
+            r"(?:^|\.)(?:bit\.ly|tinyurl\.com|t\.co|rb\.gy|is\.gd|ow\.ly)\.?$",
+            re.IGNORECASE,
+        ),
+        re.compile(r"\.(?:xyz|tk|ml|ga|cf|gq|top)\.?$", re.IGNORECASE),
     ]
     matches = []
     for url_match in url_re.finditer(text):
         url = url_match.group(0)
+        candidate = url.rstrip(".,;:!?*`~")
+        while candidate and candidate[-1] in ")]}":
+            opening = {")": "(", "]": "[", "}": "{"}[candidate[-1]]
+            if candidate.count(candidate[-1]) <= candidate.count(opening):
+                break
+            candidate = candidate[:-1].rstrip(".,;:!?*`~")
+        try:
+            host = urlparse(candidate).hostname
+        except ValueError:
+            continue
+        if not host:
+            continue
+        host = host.lower()
         for pat in suspicious_patterns:
-            if pat.search(url):
+            if pat.search(host):
                 matches.append(url)
                 break
     return list(set(matches))

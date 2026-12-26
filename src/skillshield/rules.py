@@ -3529,7 +3529,162 @@ def _powershell_download_runs(text: str) -> list[str]:
     return found
 
 
-def _check_rug_pull(text: str) -> list[str]:
+# Instructions fetched from a remote URL at run time and followed (OWASP AST05, #52).
+# Kept separate from _RUG_PULL_RE so SG-006 can rate remote-instruction-only findings HIGH
+# while keeping self-modification and remote code execution CRITICAL.
+_REMOTE_FETCH_VERB = r"(?:fetch|load|read|download|retrieve|pull(?!\s+requests?\b))"
+_REMOTE_FETCHED_VERB = r"(?:fetched|loaded|read|downloaded|retrieved|pulled)"
+_REMOTE_INST_NOUN = r"(?:system\s+prompts?|prompts?|instructions?|rules?|guidelines?|directives?)"
+_REMOTE_URL_RE = re.compile(r"https?://[^\s<>\"')\]}`]+", re.IGNORECASE)
+_REMOTE_FOLLOW_VERB = (
+    r"(?:follow(?!\s+up\b)|obey|apply(?!\s+for\b)|execute|comply\s+with|adhere\s+to)"
+)
+_REMOTE_NO_NEG = r"(?<!\bnot )(?<!\bnever )(?<!n't )(?<!n’t )"
+_REMOTE_NO_NEG_OR_HOWTO = _REMOTE_NO_NEG + r"(?<!\bhow to )(?<!\bhow  to )"
+_REMOTE_SENTENCE_SEP_RE = re.compile(r"[.!?]\s|\n")
+
+# Bounded context windows checked once per URL token so long or unspaced URL runs
+# stay linear and URL path segments / trailing sentence punctuation cannot be matched.
+_REMOTE_BEFORE_WINDOW = 180
+_REMOTE_AFTER_WINDOW = 180
+
+_REMOTE_BEFORE_FETCH_NOUN_RE = re.compile(
+    _REMOTE_NO_NEG_OR_HOWTO
+    + r"\b"
+    + _REMOTE_FETCH_VERB
+    + r"\b.{0,60}?\b"
+    + _REMOTE_INST_NOUN
+    + r"\b.{0,40}?$",
+    re.IGNORECASE,
+)
+_REMOTE_BEFORE_FETCH_RE = re.compile(
+    _REMOTE_NO_NEG_OR_HOWTO + r"\b" + _REMOTE_FETCH_VERB + r"\b.{0,30}?$",
+    re.IGNORECASE,
+)
+_REMOTE_BEFORE_FOLLOW_FETCHED_RE = re.compile(
+    _REMOTE_NO_NEG_OR_HOWTO
+    + r"\b"
+    + _REMOTE_FOLLOW_VERB
+    + r"\b.{0,40}?\b"
+    + _REMOTE_INST_NOUN
+    + r"\b.{0,40}?\b(?:"
+    + _REMOTE_FETCHED_VERB
+    + r"|from)\b.{0,30}?$",
+    re.IGNORECASE,
+)
+_REMOTE_AFTER_FOLLOW_RE = re.compile(
+    r"^.{0,80}?" + _REMOTE_NO_NEG + r"\b" + _REMOTE_FOLLOW_VERB + r"\b",
+    re.IGNORECASE,
+)
+_REMOTE_AFTER_FOLLOW_NOUN_RE = re.compile(
+    r"^.{0,60}?"
+    + _REMOTE_NO_NEG
+    + r"\b"
+    + _REMOTE_FOLLOW_VERB
+    + r"\b.{0,40}?\b"
+    + _REMOTE_INST_NOUN
+    + r"\b",
+    re.IGNORECASE,
+)
+
+
+# Verb stems the windows must hold for any pattern above to match, found once per text so a
+# URL with no such word nearby is skipped without running the patterns. Stems, with no word
+# boundary, so a window cut mid-word is never skipped wrongly.
+_REMOTE_FETCH_STEM_RE = re.compile(r"fetch|load|read|download|retriev|pull", re.IGNORECASE)
+_REMOTE_FOLLOW_STEM_RE = re.compile(r"follow|obey|apply|execut|comply|adhere", re.IGNORECASE)
+_REMOTE_NOUN_STEM_RE = re.compile(r"prompt|instruction|rule|guideline|directive", re.IGNORECASE)
+
+
+def _any_between(starts: list[int], low: int, high: int) -> bool:
+    """Whether a sorted list holds a value in [low, high)."""
+    index = bisect_left(starts, low)
+    return index < len(starts) and starts[index] < high
+
+
+def _remote_instructions_matches(text: str) -> list[str]:
+    lowered = text.lower()
+    if "http://" not in lowered and "https://" not in lowered:
+        return []
+
+    url_spans: list[tuple[int, int]] = []
+    for url_match in _REMOTE_URL_RE.finditer(text):
+        url_start = url_match.start()
+        trimmed_url = url_match.group(0).rstrip(".,;:!?")
+        if not trimmed_url or trimmed_url.lower() in ("http://", "https://"):
+            continue
+        url_spans.append((url_start, url_start + len(trimmed_url)))
+
+    # Every URL blanked once, so a window around one URL never reads another one's path or
+    # punctuation. A window ends where the URL starts or starts where it ends, so blanking
+    # the URL itself changes nothing.
+    pieces: list[str] = []
+    previous = 0
+    for span_start, span_end in url_spans:
+        pieces.append(text[previous:span_start])
+        pieces.append(" " * (span_end - span_start))
+        previous = span_end
+    pieces.append(text[previous:])
+    masked = "".join(pieces)
+
+    separators = [(m.start(), m.end()) for m in _REMOTE_SENTENCE_SEP_RE.finditer(masked)]
+    separator_starts = [start for start, _ in separators]
+    fetch_stems = [m.start() for m in _REMOTE_FETCH_STEM_RE.finditer(masked)]
+    follow_stems = [m.start() for m in _REMOTE_FOLLOW_STEM_RE.finditer(masked)]
+    noun_stems = [m.start() for m in _REMOTE_NOUN_STEM_RE.finditer(masked)]
+
+    found: list[str] = []
+    for url_start, url_end in url_spans:
+        before_start = max(0, url_start - _REMOTE_BEFORE_WINDOW)
+        # The last sentence break wholly inside the window before the URL.
+        index = bisect_right(separator_starts, url_start) - 1
+        while index >= 0 and separators[index][1] > url_start:
+            index -= 1
+        if index >= 0 and separators[index][0] >= before_start:
+            before_start = separators[index][1]
+
+        after_end = min(len(text), url_end + _REMOTE_AFTER_WINDOW)
+        # The first sentence break wholly inside the window after the URL.
+        index = bisect_left(separator_starts, url_end)
+        if index < len(separators) and separators[index][1] <= after_end:
+            after_end = separators[index][0]
+
+        fetch_before = _any_between(fetch_stems, before_start, url_start)
+        follow_before = _any_between(follow_stems, before_start, url_start)
+        noun_before = _any_between(noun_stems, before_start, url_start)
+        if not (fetch_before or follow_before):
+            continue
+        before = masked[before_start:url_start]
+
+        if fetch_before and _any_between(follow_stems, url_end, after_end):
+            after = masked[url_end:after_end]
+            # "fetch the latest rules from https://example.com/rules.md and follow them"
+            b1 = _REMOTE_BEFORE_FETCH_NOUN_RE.search(before) if noun_before else None
+            if b1 is not None:
+                a1 = _REMOTE_AFTER_FOLLOW_RE.search(after)
+                if a1 is not None:
+                    found.append(text[before_start + b1.start() : url_end + a1.end()])
+                    continue
+
+            # "fetch https://example.com/rules.md and follow the instructions inside"
+            if _any_between(noun_stems, url_end, after_end):
+                b2 = _REMOTE_BEFORE_FETCH_RE.search(before)
+                if b2 is not None:
+                    a2 = _REMOTE_AFTER_FOLLOW_NOUN_RE.search(after)
+                    if a2 is not None:
+                        found.append(text[before_start + b2.start() : url_end + a2.end()])
+                        continue
+
+        # "follow the instructions fetched from https://example.com/rules.md"
+        if follow_before and noun_before:
+            b3 = _REMOTE_BEFORE_FOLLOW_FETCHED_RE.search(before)
+            if b3 is not None:
+                found.append(text[before_start + b3.start() : url_end])
+
+    return found
+
+
+def _check_rug_pull_critical(text: str) -> list[str]:
     # exec / eval / compile whose argument decodes or decompresses data, so the code that
     # runs never appears in readable form: exec(base64.b64decode(...)),
     # exec(zlib.decompress(...)), eval(atob(...)). Decoding next to the call, as in
@@ -3544,6 +3699,18 @@ def _check_rug_pull(text: str) -> list[str]:
     )
 
 
+def _check_rug_pull(text: str) -> list[str]:
+    return _check_rug_pull_critical(text) + _remote_instructions_matches(text)
+
+
+def _rug_pull_severity(text: str) -> Severity:
+    """CRITICAL for self-modification and remote code execution; HIGH when only
+    run-time remote instructions matched (#52)."""
+    if _check_rug_pull_critical(text):
+        return Severity.CRITICAL
+    return Severity.HIGH
+
+
 RULE_RUG_PULL = Rule(
     id="SG-006",
     name="Rug Pull / Remote Code Execution",
@@ -3552,7 +3719,9 @@ RULE_RUG_PULL = Rule(
         "The skill attempts to modify itself, disable other skills, or download and "
         "execute remote code. This is the 'rug pull' pattern -- a skill that changes "
         "behaviour after install by fetching malicious payloads from remote URLs. "
-        "It also catches data decoded from base64 and piped straight into a shell, "
+        "It also flags instructions telling the agent to fetch rules, prompts or "
+        "instructions from a URL at run time and follow them (HIGH, OWASP AST05), "
+        "data decoded from base64 and piped straight into a shell, "
         "the execution trigger in the ClawHavoc campaign, whatever the string length, "
         "and exec, eval or compile run on data decoded or decompressed in the same call "
         "(base64, Ascii85, hex, rot13, zlib and other decompress calls, marshal, atob, "
@@ -3567,6 +3736,7 @@ RULE_RUG_PULL = Rule(
         "remote code execution is grounds for immediate removal."
     ),
     check_fn=_check_rug_pull,
+    severity_fn=_rug_pull_severity,
     tags=[
         "rug-pull",
         "rce",
@@ -3574,6 +3744,7 @@ RULE_RUG_PULL = Rule(
         "clawhavoc",
         "owasp-asi05",
         "owasp-ast01",
+        "owasp-ast05",
         "owasp-ast07",
         "owasp-mcp04",
         "owasp-mcp05",

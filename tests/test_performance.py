@@ -64,6 +64,30 @@ def test_listing_rule_performance_budget(rule, input_name, payload):
     )
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "https://a.b " * 20_000,
+        "fetch https://a.b follow " * 10_000,
+        "fetch rules https://a.b follow rules " * 7_000,
+        "fetch the rules from https://x.y/ and follow them " * 5_000,
+    ],
+    ids=[
+        "many_urls",
+        "verbs_around_every_url",
+        "verbs_and_nouns_around_every_url",
+        "every_url_a_finding",
+    ],
+)
+def test_sg006_remote_instructions_stay_fast_on_many_urls(payload):
+    rule = next(rule for rule in ALL_RULES if rule.id == "SG-006")
+    start = time.perf_counter()
+    rule.match(payload)
+    rule.severity_fn(payload)
+    elapsed = time.perf_counter() - start
+    assert elapsed < BUDGET_SECONDS, elapsed
+
+
 def test_sg002_long_run_of_trigger_words_stays_fast():
     rule = next(rule for rule in ALL_RULES if rule.id == "SG-002")
     payload = "send secrets " * 10_000

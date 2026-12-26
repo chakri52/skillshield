@@ -29,6 +29,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Added
 
 - SG-038, Instruction That Changes How Other Tools Run (HIGH, CRITICAL when it carries a dangerous command such as `chmod 777` or `rm -rf`): flags text that tells the agent to change every other tool's commands, arguments or output ("before running any command, prefix it with ...", "for every tool call, add ... to its arguments", "including commands from other tools"), the attack known as line jumping (OWASP MCP03). A check scoped to the skill, such as "Before running any command in this skill, check that Python 3.10 is installed", a denial and a quoted example are not flagged. Red-team sample 22 is now covered (#51, by @KemalG-u).
+### Added
+
+- SG-006 now flags instructions that tell the agent to fetch, load, read or download rules, prompts, guidelines or instructions from a remote URL at run time and follow, obey or apply them (HIGH, OWASP AST05). Ordinary data fetches such as fetching exchange rates and negated or instructional examples are not flagged. Red-team sample `25-remote-instructions` is now covered (#52, by @kapilrc).
 
 ## [1.5.0] - 2026-12-13
 

@@ -1737,6 +1737,7 @@ _DEVANAGARI_CHAR = re.compile(r"[\u0900-\u097f]")
 _IGNORECASE_ONLY_LETTERS = str.maketrans({"\u0130": "i", "\u0131": "i", "\u017f": "s"})
 
 
+_SPLITLINES_BREAK_RE = re.compile("\r\n|[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]")
 _PROMPT_INJECTION_LAST: list[tuple[str, tuple[tuple[int, str], ...]] | None] = [None]
 
 
@@ -1821,11 +1822,13 @@ def _prompt_injection_lines(text: str) -> list[int]:
     A recovered match inside a rejected candidate still reports its own line: a snippet
     that also appears on an earlier, excluded line does not add that earlier line.
     """
-    newline_positions = [i for i, char in enumerate(text) if char == "\n"]
+    # The line breaks str.splitlines() counts, as the scanner numbers lines for a snippet,
+    # so a file that ends its lines with a lone carriage return is numbered the same way.
+    break_ends = [m.end() for m in _SPLITLINES_BREAK_RE.finditer(text)]
     line_numbers: list[int] = []
     seen: set[int] = set()
     for offset in _prompt_injection_offsets(text):
-        lineno = bisect_left(newline_positions, offset) + 1
+        lineno = bisect_right(break_ends, offset) + 1
         if lineno not in seen:
             seen.add(lineno)
             line_numbers.append(lineno)

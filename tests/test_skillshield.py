@@ -4256,6 +4256,31 @@ class TestSuspiciousUrlRule:
     def test_detects_raw_ip(self):
         assert RULE_SUSPICIOUS_URLS.match("http://192.168.1.1/collect") != []
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://[2001:db8::1]/collect",
+            "http://2130706433/collect",
+            "http://0x7f000001/collect",
+            "http://0177.0.0.1/collect",
+            "http://127.1/collect",
+            "http://0x7f.0.0.1/collect",
+        ],
+    )
+    def test_detects_raw_ip_forms(self, url):
+        assert RULE_SUSPICIOUS_URLS.match(url) != []
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://1.2.3.4.example.com/",
+            "https://2130706433.example.com/",
+            "http://999.999.999.999/collect",
+        ],
+    )
+    def test_ignores_non_raw_ip_hosts(self, url):
+        assert RULE_SUSPICIOUS_URLS.match(url) == []
+
     def test_detects_ngrok(self):
         assert RULE_SUSPICIOUS_URLS.match("https://abc123.ngrok.io/webhook") != []
 

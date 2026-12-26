@@ -7,6 +7,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Added
 
 - The README is now available in Korean at `docs/translations/README.ko.md`, linked from the "Read this in" line under the badges (#312, by @cardtable).
+- The README is now available in Japanese at `docs/translations/README.ja.md`, linked from the "Read this in" line under the badges (#311, by @minlee95333).
 
 ## [1.5.0] - 2026-12-13
 

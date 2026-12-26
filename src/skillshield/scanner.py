@@ -288,8 +288,11 @@ def _dir_is_skipped(directory: Path) -> bool:
     A venv name alone proves nothing: a skill can ship its own .venv/ to hide
     bytecode from the scanner. Only a directory that carries pyvenv.cfg next
     to its interpreter is a real local environment; anything else is scanned.
+
+    Folder names are tooling conventions, so they are matched casefolded:
+    NODE_MODULES/, __PYCACHE__/ and .GIT/ are tooling folders too (#387).
     """
-    name = directory.name
+    name = directory.name.casefold()
     if name not in SKIP_DIRS:
         return False
     if name in _LOCAL_ENV_NAMES and not (directory / "pyvenv.cfg").is_file():

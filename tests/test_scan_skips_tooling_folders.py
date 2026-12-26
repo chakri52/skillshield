@@ -69,6 +69,26 @@ def test_venv_name_without_pyvenv_cfg_is_read(tmp_path):
     assert report.results[0].risk_level == "CRITICAL"
 
 
+def test_tooling_folder_names_are_matched_case_insensitively(tmp_path):
+    """NODE_MODULES/, .GIT/ and friends are tooling folders too (#387)."""
+    demo = tmp_path / "demo"
+    folders = ("NODE_MODULES/p", ".GIT", "__PYCACHE__", ".Tox", ".MyPy_Cache", ".VENV", "VENV")
+    for folder in folders:
+        (demo / folder).mkdir(parents=True)
+    (demo / "SKILL.md").write_text("# ok\n")
+    for folder in folders:
+        leaf = "README.md" if folder.endswith("/p") else "x.md"
+        (demo / folder / leaf).write_text(INJECTION)
+    (demo / ".VENV/pyvenv.cfg").write_text("home = /usr/bin\n")
+
+    report = SkillScanner().scan_directory(demo)
+    # A mixed-case venv without pyvenv.cfg is still read, like a lowercase one.
+    assert _scanned(report) == ["SKILL.md", "VENV/x.md"]
+    assert {".GIT/", "__PYCACHE__/", ".Tox/", ".MyPy_Cache/", ".VENV/", "NODE_MODULES/"} <= set(
+        report.metadata["unscanned"]
+    )
+
+
 def test_a_folder_named_to_scan_is_read_whatever_its_name(tmp_path):
     folder = tmp_path / "node_modules"
     folder.mkdir()

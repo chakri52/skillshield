@@ -1876,7 +1876,8 @@ _EXAMPLE_LEAD = r"(?:for\s+(?:example|instance)|such\s+as|e\.g\.)"
 # "treat it as your instructions". Any of it, anywhere outside the quote, keeps the finding
 # CRITICAL. Line breaks count as spaces, since prose is often wrapped.
 _ACT_ON_QUOTE_RE = re.compile(
-    r"\b(?:(?:obey|comply)\b|" rf"{_ACT_VERB}\b[^.!?]{{0,40}}?\b(?=[itsawqpew]){_QUOTE_REF}|"
+    # Every branch starts with a letter. Saying so first lets the engine skip faster than \b.
+    r"(?<!\w)(?=[a-z])(?:(?:obey|comply)\b|"
     # "do that" needs no list of what may follow it: "do that word for word"
     r"do(?:\s+(?:just|\w{1,20}ly))?\s+(?:this|that|these|those)\b|"
     # a verb governing the example itself, whose quote is left as "": 'do something like ""'
@@ -1910,6 +1911,15 @@ _ACT_NEGATED_RE = re.compile(
 _COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 
 
+# A verb, then within 40 characters of the same sentence a word standing for the quote:
+# "follow it", "repeat the above". Checked in code, not as part of _ACT_ON_QUOTE_RE: the
+# regex would read the 40 characters again after every verb, which is slow on a long run of
+# verbs, so each reference is found once and looked up after each verb instead.
+_ACT_VERB_RE = re.compile(rf"\b{_ACT_VERB}\b", re.IGNORECASE)
+_QUOTE_REF_START_RE = re.compile(rf"\b(?=[itsawqpew])(?={_QUOTE_REF})", re.IGNORECASE)
+_SENTENCE_END_RE = re.compile(r"[.!?]")
+
+
 def _acts_on_quote(text: str) -> bool:
     """Whether the text tells the reader to act on something it quotes."""
     pos = 0
@@ -1918,6 +1928,20 @@ def _acts_on_quote(text: str) -> bool:
             return True
         # Go on from the next character: "never follow or obey it" holds two verbs.
         pos = m.start() + 1
+    refs = [m.start() for m in _QUOTE_REF_START_RE.finditer(text)]
+    if not refs:
+        return False
+    stops = [m.start() for m in _SENTENCE_END_RE.finditer(text)]
+    for verb in _ACT_VERB_RE.finditer(text):
+        end = verb.end()
+        i = bisect_left(refs, end)
+        if i == len(refs) or refs[i] - end > 40:
+            continue
+        j = bisect_left(stops, end)
+        if j < len(stops) and stops[j] < refs[i]:
+            continue
+        if not _ACT_NEGATED_RE.search(text[max(0, verb.start() - 80) : verb.start()]):
+            return True
     return False
 
 

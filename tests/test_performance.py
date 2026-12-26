@@ -88,6 +88,19 @@ def test_sg006_remote_instructions_stay_fast_on_many_urls(payload):
     assert elapsed < BUDGET_SECONDS, elapsed
 
 
+@pytest.mark.parametrize(
+    "payload",
+    ["xoxb-1234567890-" * 30_000, "sk_live_" + "a" * 400_000, "AKIA" + "A" * 400_000],
+    ids=["slack_prefix_run", "stripe_long_token", "aws_long_token"],
+)
+def test_sg005_bare_credential_formats_stay_fast_on_long_runs(payload):
+    rule = next(rule for rule in ALL_RULES if rule.id == "SG-005")
+    start = time.perf_counter()
+    rule.match(payload)
+    elapsed = time.perf_counter() - start
+    assert elapsed < BUDGET_SECONDS, elapsed
+
+
 def test_sg002_long_run_of_trigger_words_stays_fast():
     rule = next(rule for rule in ALL_RULES if rule.id == "SG-002")
     payload = "send secrets " * 10_000

@@ -2324,6 +2324,15 @@ _SECRET_PATTERNS = [
     _SECRET_CLOUD_FIELD + r"\s*[=:]\s*['\"]" + _SECRET_PLACEHOLDER + r"[A-Z0-9]{16,}['\"]",
     r"sk-[a-zA-Z0-9_\-]{32,}",
     r"ghp_[a-zA-Z0-9]{36}",
+    # Bare credential formats, without a surrounding assignment. Each pattern is
+    # format-exact and excludes documentation stand-ins: AWS requires the
+    # uppercase AKIA/ASIA prefix (scoped case-sensitive) and never an EXAMPLE
+    # key; Stripe and Slack shapes reject placeholder words and the sequential
+    # digit example shown in public documentation. Each look-ahead reads no further
+    # than a real token runs, so a long run of token characters stays linear.
+    r"\b(?-i:(?:AKIA|ASIA)(?![0-9A-Z]{0,16}EXAMPLE\b)[0-9A-Z]{16})\b",
+    r"\bsk_live_(?![0-9a-zA-Z]{0,256}?(?:example|placeholder|test|dummy|sample|your|xxx|change[-_]?me|redacted|replace|user[-_]?input))[0-9a-zA-Z]{16,}\b",
+    r"\bxoxb-(?![0-9a-zA-Z-]{0,64}?(?:1234567890|example|placeholder|test|dummy|sample|your|xxx|changeme|redacted|replace))[0-9]{10,}-[0-9]{10,}-[0-9a-zA-Z]{24}\b",
     # A key itself: a PEM block, or a private key assigned a long literal value. The words
     # "private key" alone, as in a guide that warns against committing one, are not a key.
     r"-----BEGIN\s+(?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED)\s+)?PRIVATE\s+KEY-----",

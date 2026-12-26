@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Python 3.15 is tested in CI and listed as supported, and the Docker image now runs on Python 3.15 (#370).
+
 ## [1.5.0] - 2026-12-13
 
 ### Upgrade notes

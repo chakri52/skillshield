@@ -247,5 +247,5 @@ pytest
 
 Senior AI Engineer | ML Engineer
 
-[LinkedIn](https://www.linkedin.com/in/linda-oraegbunam/) · [Twitter](https://twitter.com/Obie_Linda) · [YouTube](https://youtube.com/@AIwithLinda) · [GitHub](https://github.com/obielin)
+[LinkedIn](https://www.linkedin.com/in/linda-oraegbunam/) · [Twitter](https://twitter.com/Obie_Linda) · [YouTube](https://www.youtube.com/@LearnAIwithLinda) · [GitHub](https://github.com/obielin)
 

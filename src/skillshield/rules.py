@@ -5679,13 +5679,37 @@ RULE_LETHAL_TRIFECTA = Rule(
 # ── SG-012: Suspicious URLs ───────────────────────────────────
 
 
+def _is_raw_ip_host(host: str) -> bool:
+    candidate = host.rstrip(".")
+    try:
+        ip_address(candidate)
+        return True
+    except ValueError:
+        pass
+    parts = candidate.split(".")
+    if not 1 <= len(parts) <= 4:
+        return False
+    values = []
+    for part in parts:
+        if re.fullmatch("0[xX][0-9a-fA-F]+", part):
+            values.append(int(part, 16))
+        elif re.fullmatch("0[0-7]+", part):
+            values.append(int(part, 8))
+        elif re.fullmatch("[0-9]+", part) and not (len(part) > 1 and part.startswith("0")):
+            values.append(int(part, 10))
+        else:
+            return False
+    if any(value > 255 for value in values[:-1]):
+        return False
+    return values[-1] < 256 ** (5 - len(values))
+
+
 def _check_suspicious_urls(text: str) -> list[str]:
     url_re = re.compile(
         r"https?://[^\s\"'<>]+",
         re.IGNORECASE,
     )
     suspicious_patterns = [
-        re.compile(r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}"),  # raw IP
         re.compile(
             r"(?:ngrok|tunnel|webhook\.site|requestbin|pipedream|burpcollaborator)", re.IGNORECASE
         ),
@@ -5716,6 +5740,9 @@ def _check_suspicious_urls(text: str) -> list[str]:
         if not host:
             continue
         host = host.lower()
+        if _is_raw_ip_host(host):
+            matches.append(url)
+            continue
         for pat in suspicious_patterns:
             if pat.search(host):
                 matches.append(url)

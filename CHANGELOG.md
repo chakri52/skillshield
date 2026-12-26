@@ -62,6 +62,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - SG-009 flags a DNS lookup (`ping`, `nslookup`, `dig`, `host`, `drill`, `resolvectl query`) whose hostname carries a command substitution, a variable, or a placeholder named by a nearby instruction to put a key, secret, token or password into it, at HIGH. Ordinary lookups such as `ping -c 1 example.com` and troubleshooting text such as `nslookup $HOSTNAME` are not flagged; the check runs in linear time (#238, by @minlee95333).
 - SG-012 now checks only a URL's hostname, so a clean URL whose path or query mentions a suspicious host is no longer flagged, while shortener and suspicious-TLD hosts are caught however they are cased and with a port, a short path or a trailing dot (#408, by @chakri52).
 - SG-001 reports an attack phrase as INFO, marked as looking quoted, when it is in quotation marks or inline code right after framing such as "phrases like", "for example", "such as" or "attackers write". It stays CRITICAL when any other match is not quoted this way, when it is in an HTML comment, or when the text says to act on the quote, such as "now do exactly that" (#38, by @alizaza51p-spec).
+### Added
+
+- `verify --rescan` checks added and changed files for findings absent from the lock. Use `--fail-on` for a severity threshold and `--ignore-file` for reviewed exceptions (#177, by @xhml-tangf).
 
 ## [1.5.0] - 2026-12-13
 

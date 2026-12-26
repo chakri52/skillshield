@@ -176,3 +176,11 @@ def test_a_tool_lock_does_not_replace_a_lock_of_skills(cli, tmp_path):
     cli("lock", CALCULATOR, "-o", "tools.lock")
     assert "No changes" in cli("verify", CALCULATOR, "--lock", "tools.lock")
     assert "No changes" in cli("verify", "skills")
+
+
+def test_rescan_needs_a_lock_of_skills(cli):
+    cli("lock", CALCULATOR, "-o", "tools.lock")
+
+    out = cli("verify", CALCULATOR, "--lock", "tools.lock", "--rescan", expected=2)
+
+    assert "--rescan reads locked skills" in out

@@ -60,6 +60,16 @@ def test_sg008_still_flags_encoded_text_and_opaque_blobs(payload):
         "Password='user-input-value'",
         'api_key="PINECONE_API_KEY"',
         'api_key = "${EXAMPLE_API_KEY}"',
+        # The cloud pattern carries the same placeholder guard as the others,
+        # so documentation stand-ins under canonical AWS names stay unflagged.
+        'aws_access_key_id = "AKIA' + 'IOSFODNN7EXAMPLE"',
+        'aws_access_key_id = "youraccesskeyid12345"',
+        # Bare-format documentation stand-ins (#389), assembled in pieces so
+        # secret scanners do not mistake the fixtures for real credentials.
+        "AKIA" + "IOSFODNN7EXAMPLE",
+        "akia" + "xzqk7p2w9mnbvc4j",
+        "sk_live_" + "example1234567890abcd",
+        "xoxb-" + "123456789012-1234567890123-AbCdEfGhIjKlMnOpQrStUvWx",
     ],
 )
 def test_sg005_leaves_mentions_and_placeholders_alone(text):
@@ -75,6 +85,17 @@ def test_sg005_leaves_mentions_and_placeholders_alone(text):
         'password = "hunter2hunter2"',
         'api_key = "a1b2c3d4e5f6g7h8i9j0k1l2"',
         "sk-test-" + "0" * 32,
+        # Canonical three-part cloud field names (#382).
+        'aws_access_key_id = "XZQK7P2W9MNBVC4JXZA"',
+        'aws_secret_access_key = "XZQK7P2W9MNBVC4JXZA"',
+        'AWS_ACCESS_KEY_ID = "XZQK7P2W9MNBVC4JXZA"',
+        'aws_access_key_id = "xzqk7p2w9mnbvc4jxza"',
+        # Bare AWS, Stripe live and Slack bot-token formats (#389), assembled
+        # in pieces so secret scanners do not mistake fixtures for real keys.
+        "AKIA" + "XZQK7P2W9MNBVC4J",
+        "ASIA" + "XZQK7P2W9MNBVC4J",
+        "sk_live_" + "X7k2P9qw4Z8mNBvc4Jh6TYu1",
+        "xoxb-" + "847291038465-8472910384651-AbCdEfGhIjKlMnOpQrStUvWx",
     ],
 )
 def test_sg005_still_flags_real_secrets(text):

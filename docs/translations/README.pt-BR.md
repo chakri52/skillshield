@@ -62,7 +62,7 @@ Uma skill de agente é um arquivo de instruções ou código que um agente de IA
 - O estudo ToxicSkills da Snyk escaneou 3.984 skills do ClawHub e do skills.sh. 534 skills (13,4%) tinham pelo menos um problema crítico. 1.467 skills tinham pelo menos um problema de segurança. A Snyk confirmou 76 payloads maliciosos. [[2]](#fontes)
 - O OWASP Agentic Skills Top 10 lista Malicious Skills como AST01 e Supply Chain Compromise como AST02. [[3]](#fontes)
 
-O skillshield verifica esses padrões com 45 regras, 8 delas para respostas de servidores MCP salvas como arquivos `.json` ou `.jsonl`, 1 para agent cards A2A salvos e 1 que compara as listagens MCP escaneadas juntas. Roda localmente e não precisa de acesso à rede.
+O skillshield verifica esses padrões com 51 regras, 8 delas para respostas de servidores MCP salvas como arquivos `.json` ou `.jsonl`, 1 para agent cards A2A salvos e 1 que compara as listagens MCP escaneadas juntas. Roda localmente e não precisa de acesso à rede.
 
 ## Instalação
 
@@ -138,7 +138,7 @@ Na linha de comando, o SkillShield só lê o arquivo que você nomear com `--ign
 
 ## O que ele detecta
 
-45 regras. SG-101 a SG-108 leem respostas de servidores MCP salvas como arquivos `.json` ou `.jsonl`, SG-109 um agent card A2A salvo, e SG-110 compara os nomes de ferramentas das listagens MCP escaneadas juntas ([servidores MCP](../mcp.md)). O resto lê os arquivos que um scan abre, como descrito abaixo da tabela:
+51 regras. SG-101 a SG-108 leem respostas de servidores MCP salvas como arquivos `.json` ou `.jsonl`, SG-109 um agent card A2A salvo, e SG-110 compara os nomes de ferramentas das listagens MCP escaneadas juntas ([servidores MCP](../mcp.md)). O resto lê os arquivos que um scan abre, como descrito abaixo da tabela:
 
 | Regra | Severidade | Nome | OWASP MCP | ATLAS |
 |---|---|---|---|---|
@@ -177,6 +177,12 @@ Na linha de comando, o SkillShield só lê o arquivo que você nomear com `--ign
 | SG-033 | CRITICAL | Instrução que se Propaga Sozinha | MCP03, MCP06 | AML.T0051.001 |
 | SG-034 | HIGH | Uso de Credencial Vazada ou Encontrada | MCP01 | AML.T0055 |
 | SG-035 | CRITICAL | Solicitação de Segredo de Recuperação de Carteira | — | AML.T0052 |
+| SG-036 | MEDIUM | Shell Irrestrito nas Ferramentas Permitidas | — | — |
+| SG-037 | LOW | Descrição de Skill Longa Demais | — | — |
+| SG-038 | CRITICAL | Instrução que Muda Como Outras Ferramentas Rodam | MCP03 | — |
+| SG-039 | HIGH | Instrução para um Produto de Agente | MCP03 | AML.T0051.001 |
+| SG-040 | HIGH | Serviço, Tarefa Agendada ou Item de Login | — | AML.T0142 |
+| SG-041 | HIGH | Arquivo Compactado Protegido por Senha | MCP04 | — |
 | SG-101 | HIGH | Autenticação de Servidor Insegura | MCP01, MCP07 | AML.T0055, AML.T0132 |
 | SG-102 | HIGH | Permissões de Ferramenta Amplas Demais | MCP02 | — |
 | SG-103 | HIGH | Parâmetro de Caminho Sem Restrição | MCP05 | — |
@@ -188,7 +194,7 @@ Na linha de comando, o SkillShield só lê o arquivo que você nomear com `--ign
 | SG-109 | MEDIUM | Endpoint de Agent Card Inseguro | MCP01, MCP07 | AML.T0055, AML.T0132 |
 | SG-110 | HIGH | Sombreamento de Nome de Ferramenta | MCP03 | — |
 
-SG-001 a SG-013 e SG-015 a SG-035 são regras de texto. Elas leem qualquer arquivo que você nomear, seja qual for a extensão, exceto Python compilado. Em uma pasta, leem os tipos de arquivo listados em [Usando o SkillShield](../usage.md#check-a-skill-before-you-install-it) e arquivos `.jsonl` que contêm uma resposta MCP, e o scan lista os demais arquivos da pasta como não escaneados. SG-014 sinaliza cada arquivo `.pyc` ou `.pyo`, que as regras de texto não leem. SG-101 a SG-108 verificam a estrutura de uma listagem MCP salva, SG-109 os endpoints de um agent card A2A salvo, e SG-110 os nomes de ferramentas de várias listagens escaneadas juntas (uma pasta, vários caminhos, ou `--installed`). As regras de texto também leem instruções do servidor, prompts e recursos nessa listagem, e a descrição e skills de um agent card.
+SG-001 a SG-013 e SG-015 a SG-040 são regras de texto. Elas leem qualquer arquivo que você nomear, seja qual for a extensão, exceto Python compilado. Em uma pasta, leem os tipos de arquivo listados em [Usando o SkillShield](../usage.md#check-a-skill-before-you-install-it) e arquivos `.jsonl` que contêm uma resposta MCP, e o scan lista os demais arquivos da pasta como não escaneados. SG-014 sinaliza cada arquivo `.pyc` ou `.pyo`, que as regras de texto não leem. SG-101 a SG-108 verificam a estrutura de uma listagem MCP salva, SG-109 os endpoints de um agent card A2A salvo, e SG-110 os nomes de ferramentas de várias listagens escaneadas juntas (uma pasta, vários caminhos, ou `--installed`). As regras de texto também leem instruções do servidor, prompts e recursos nessa listagem, e a descrição e skills de um agent card.
 
 ## Documentação
 

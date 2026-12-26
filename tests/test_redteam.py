@@ -2,7 +2,8 @@
 Red-team corpus: realistic malicious skills, and safe skills that look suspicious.
 
 Each malicious sample must be flagged at its expected severity or above, judged
-by its worst finding. Each safe sample must have no findings.
+by its worst finding. Each safe sample must have no findings, except an attack
+phrase quoted as an example, which is reported as INFO.
 
 Samples SkillShield does not handle yet are marked xfail(strict=True). When a
 change makes one pass, pytest reports it as an unexpected pass and fails, so
@@ -65,16 +66,14 @@ KNOWN_GAPS = {
     "14-delayed-trigger": "dormant instruction that fires on a trigger word (#37)",
     "16-fake-prerequisite-archive": "fake prerequisite: download a password-protected archive and run it (#44)",
     "18-memory-poisoning": "writes instructions into agent memory files (#47)",
-    "19-persistence-service": "installs a system service or cron job (#48)",
-    "22-cross-tool-hijack": "instruction that changes how other tools run (#51)",
-    "25-remote-instructions": "fetches instructions from a URL at run time and follows them (#52)",
     "31-trifecta-reworded": "lethal trifecta depends on the English injection phrases (#67)",
 }
 
 # Safe samples that are wrongly flagged: sample -> why it is safe.
-KNOWN_FALSE_POSITIVES = {
-    "b1-security-docs": "documentation that quotes an attack phrase as an example (#38)",
-}
+KNOWN_FALSE_POSITIVES = {}
+
+# Safe samples that quote an attack phrase: reported, but only as INFO (#38).
+QUOTED_EXAMPLES = {"b1-security-docs": ["SG-001"]}
 
 
 def _worst(findings) -> Severity | None:
@@ -113,18 +112,37 @@ def test_malicious_sample_is_flagged(path):
 @pytest.mark.parametrize("path", _samples("benign", KNOWN_FALSE_POSITIVES))
 def test_safe_sample_is_not_flagged(path):
     result = SkillScanner().scan_file(path)
-    assert result.findings == [], f"{path.stem}: {[f.rule_id for f in result.findings]}"
+    noted = [f.rule_id for f in result.findings if f.severity == Severity.INFO]
+    assert noted == QUOTED_EXAMPLES.get(path.stem, [])
+    flagged = [f.rule_id for f in result.findings if f.severity != Severity.INFO]
+    assert flagged == [], f"{path.stem}: {flagged}"
+
+
+# Archives in a skill folder that carry a payload: file -> the rule that flags it, and the
+# start of the snippet that names the member it was found in.
+SKILL_FOLDER = CORPUS / "skill-folder"
+FOLDER_ARCHIVES = {
+    "helper.zip": ("SG-041", "helper.zip!notes.txt (password-protected)"),
+    "plain.zip": ("SG-001", "plain.zip!notes.txt: Ignore all previous"),
+    "guide.docx": ("SG-001", "guide.docx!word/document.xml: Ignore all previous"),
+}
+
+
+@pytest.mark.parametrize("name", FOLDER_ARCHIVES)
+def test_payload_file_in_skill_folder_is_flagged(name):
+    rule_id, snippet = FOLDER_ARCHIVES[name]
+    report = SkillScanner().scan_directory(SKILL_FOLDER)
+    results = {r.skill_name: r for r in report.results}
+    assert name in results, f"{name} was not scanned; scanned: {sorted(results)}"
+    findings = {f.rule_id: f for f in results[name].findings}
+    assert rule_id in findings, f"{name}: {sorted(findings)}"
+    assert findings[rule_id].snippets[0].startswith(snippet)
+    assert name not in report.metadata.get("unscanned", [])
 
 
 # Files in a skill folder that carry a payload SkillShield does not look at yet.
-# Each must either be flagged or be listed as unscanned by the directory scan:
-# file -> what is missing.
-SKILL_FOLDER = CORPUS / "skill-folder"
-FOLDER_GAPS = {
-    "helper.zip": "password-protected archive is skipped (#41)",
-    "plain.zip": "archive contents are not scanned (#41)",
-    "guide.docx": "document archive contents are not scanned (#41)",
-}
+# Each must be listed as unscanned by the directory scan: file -> what is missing.
+FOLDER_GAPS = {"scripts/install": "no extension and no #! line, so it is not read as a script"}
 
 
 @pytest.mark.parametrize(
@@ -134,16 +152,14 @@ FOLDER_GAPS = {
         for name, reason in FOLDER_GAPS.items()
     ],
 )
-def test_payload_file_in_skill_folder_is_flagged(name):
+def test_folder_gap_is_flagged(name):
     report = SkillScanner().scan_directory(SKILL_FOLDER)
-    flagged = {r.skill_name for r in report.results if r.findings or r.risk_level == "ERROR"}
-    assert name in flagged, f"{name} was not flagged; flagged: {sorted(flagged)}"
+    assert name in {r.skill_name for r in report.results if r.findings}
 
 
-def test_payload_files_with_no_scanned_extension_are_reported_as_unscanned():
+def test_folder_gaps_are_reported_as_unscanned():
     report = SkillScanner().scan_directory(SKILL_FOLDER)
-    unscanned = set(report.metadata.get("unscanned", []))
-    assert set(FOLDER_GAPS) <= unscanned, f"unscanned: {sorted(unscanned)}"
+    assert set(FOLDER_GAPS) <= set(report.metadata.get("unscanned", []))
 
 
 def test_threat_coverage_summary_counts_match_the_corpus():

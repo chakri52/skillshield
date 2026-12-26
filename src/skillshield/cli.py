@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 from skillshield import __version__
-from skillshield.ci import FAIL_ON, decide
+from skillshield.ci import FAIL_ON, LEVELS, decide
 from skillshield.scanner import decode_text
 
 DEFAULT_LOCK_FILE = "skillshield.lock"
@@ -154,10 +154,15 @@ def _print_result(result, verbose: bool = False, no_color: bool = False) -> None
     print(f"  Scan time:   {result.scan_time_ms:.1f}ms")
 
     if not result.scan_complete:
-        print(color(f"  Scan incomplete: {result.scan_warning}", "MEDIUM"))
+        print(color(f"  Scan incomplete: {shown(result.scan_warning)}", "MEDIUM"))
+
+    if result.unscanned_members:
+        print(f"  Unscanned ({len(result.unscanned_members)}):")
+        for member in result.unscanned_members:
+            print(f"    {shown(member)}")
 
     if result.error:
-        print(f"  Error: {result.error}")
+        print(f"  Error: {shown(result.error)}")
         # A file can be unreadable as a tool listing and still match text rules.
         if not result.findings:
             return
@@ -177,6 +182,8 @@ def _print_result(result, verbose: bool = False, no_color: bool = False) -> None
                 f"  {color(f'[{finding.rule_id}] {finding.name}', finding.severity.value.upper())}"
             )
             print(f"  {color('Severity:', 'DIM')} {finding.severity.value.upper()}")
+            if finding.location:
+                print(f"  {color('Where:', 'DIM')} {finding.location_note}")
             print(f"  {color('Description:', 'DIM')}")
             for line in finding.rule.description.splitlines():
                 print(f"    {line.strip()}")
@@ -235,6 +242,7 @@ def _emit_batch(report, args, source: str | None = None) -> int:
                             "tags": f.rule.tags,
                             "description": f.rule.description,
                             "snippets": f.snippets[:3],
+                            **({"location": f.location} if f.location else {}),
                         }
                         for f in r.findings
                     ],
@@ -313,6 +321,7 @@ def _emit_installed(installed, args) -> int:
                             "tags": f.rule.tags,
                             "description": f.rule.description,
                             "snippets": f.snippets[:3],
+                            **({"location": f.location} if f.location else {}),
                         }
                         for f in r.findings
                     ],
@@ -352,6 +361,7 @@ def _emit_single(results, args, source: str | None = None) -> int:
             "risk_score": results[0].risk_score,
             **({"error": results[0].error} if results[0].error else {}),
             **({"scan_warning": results[0].scan_warning} if not results[0].scan_complete else {}),
+            **({"unscanned": results[0].unscanned_members} if results[0].unscanned_members else {}),
             "findings": [
                 {
                     "id": f.rule_id,
@@ -362,6 +372,7 @@ def _emit_single(results, args, source: str | None = None) -> int:
                     "remediation": f.rule.remediation,
                     "snippets": f.snippets[:3],
                     "line_numbers": f.line_numbers[:5],
+                    **({"location": f.location} if f.location else {}),
                 }
                 for f in results[0].findings
             ],
@@ -376,6 +387,9 @@ def _emit_single(results, args, source: str | None = None) -> int:
         from skillshield.sarif import results_to_sarif
 
         log = results_to_sarif(results)
+        if results[0].unscanned_members:
+            properties = log["runs"][0].setdefault("properties", {})
+            properties["unscanned"] = results[0].unscanned_members
         if source:
             log["runs"][0].setdefault("properties", {})["source"] = source
         print(json.dumps(log, indent=2))
@@ -394,6 +408,21 @@ def _emit_single(results, args, source: str | None = None) -> int:
             _print_domains(results)
             print()
     return decide(results, [], FAIL_ON[getattr(args, "fail_on", "high")])
+
+
+def _directory_scan_options(args) -> dict:
+    """The scan_directory options the scan flags name, for a folder target."""
+    exts = getattr(args, "ext", None)
+    extensions = None
+    if exts:
+        extensions = {
+            "." + ext.strip().lower().lstrip(".") for ext in exts if ext.strip().lstrip(".")
+        } or None
+    return {
+        "extensions": extensions,
+        "recursive": not getattr(args, "no_recursive", False),
+        "exclude": getattr(args, "exclude", None) or None,
+    }
 
 
 def cmd_scan(args) -> int:
@@ -431,7 +460,13 @@ def cmd_scan(args) -> int:
     if installed:
         from skillshield.installed import scan_installed
 
-        return _emit_installed(scan_installed(scanner=scanner), args)
+        return _emit_installed(
+            scan_installed(
+                scanner=scanner,
+                extensions=_directory_scan_options(args)["extensions"],
+            ),
+            args,
+        )
 
     more = getattr(args, "more_targets", None) or []
     if more:
@@ -458,7 +493,11 @@ def cmd_scan(args) -> int:
                         + "\n"
                     )
                 if dl.scan_dir.is_dir():
-                    return _emit_batch(scanner.scan_directory(dl.scan_dir), args, source)
+                    return _emit_batch(
+                        scanner.scan_directory(dl.scan_dir, **_directory_scan_options(args)),
+                        args,
+                        source,
+                    )
                 return _emit_single([scanner.scan_file(dl.scan_dir)], args, source)
         except DownloadError as exc:
             print(f"Error: {exc}")
@@ -474,7 +513,7 @@ def cmd_scan(args) -> int:
         ignore = _load_ignore(args)
         if isinstance(ignore, int):
             return ignore
-        report = scanner.scan_directory(target)
+        report = scanner.scan_directory(target, **_directory_scan_options(args))
         if ignore is not None:
             for r in report.results:
                 ignore.apply(r, Path(target) / r.skill_name)
@@ -530,7 +569,7 @@ def _scan_many(targets: list[str], scanner, args) -> int:
     for target in targets:
         path = Path(target)
         if path.is_dir():
-            report = scanner.scan_directory(path)
+            report = scanner.scan_directory(path, **_directory_scan_options(args))
             for result in report.results:
                 full = path / result.skill_name
                 result.skill_name = str(full)
@@ -539,6 +578,7 @@ def _scan_many(targets: list[str], scanner, args) -> int:
         else:
             result = scanner.scan_file(path)
             result.skill_name = target
+            unscanned += [str(path.parent / member) for member in result.unscanned_members]
             scanned.append((result, path))
     # Tool names are compared across every path given, not only within one folder.
     if len(targets) > 1:
@@ -627,6 +667,7 @@ def cmd_lock(args) -> int:
     from skillshield.lock import (
         LockError,
         build_lock,
+        build_tool_lock,
         diff_lock_domains,
         find_skills,
         read_lock,
@@ -644,6 +685,25 @@ def cmd_lock(args) -> int:
         if not lock_file.name or lock_file.is_dir():
             print(f"Error: --output {args.output} must be a file path, not a directory")
             return 2
+        if stat.S_ISREG(target_mode) and not args.folder:
+            if lock_file.exists() and target.samefile(lock_file):
+                raise LockError("the lock file must not overwrite the tool listing")
+            if lock_file.exists():
+                # A tool lock replaces its file, so it must not replace a lock of skills
+                # (the default skillshield.lock) that the user did not name.
+                try:
+                    existing = read_lock(lock_file)
+                except LockError:
+                    existing = {}
+                if existing.get("skills"):
+                    raise LockError(
+                        f"{_shown(args.output)} holds locked skills; "
+                        "write the tool lock to its own file with -o, such as -o tools.lock"
+                    )
+            new_lock = build_tool_lock(target)
+            write_lock(new_lock, lock_file)
+            print(f"Locked {len(new_lock['tools'])} tool(s) in {_shown(args.output)}")
+            return 0
         if not stat.S_ISDIR(target_mode):
             skills = []
         elif args.folder:
@@ -662,11 +722,12 @@ def cmd_lock(args) -> int:
             previous = read_lock(lock_file)
         except LockError:
             previous = None
-        new_lock = build_lock(skills, lock_file, folders)
+        incomplete: list[str] = []
+        new_lock = build_lock(skills, lock_file, folders, incomplete=incomplete)
         domain_changes = diff_lock_domains(previous, new_lock)
         write_lock(new_lock, lock_file)
     except (LockError, OSError) as exc:
-        print(f"Error: {exc}")
+        print(f"Error: {_shown(str(exc))}")
         return 2
     from skillshield.rules import _escape_control_characters as shown
 
@@ -674,6 +735,9 @@ def cmd_lock(args) -> int:
         print(f"Locked the folder {shown(args.target)} in {lock_file}")
     else:
         print(f"Locked {len(skills)} skill(s) in {lock_file}")
+    for warning in incomplete:
+        # The hashes are complete, but the risk level and domains cover only what was read.
+        print(f"  Warning (incomplete scan): {shown(warning)}")
     for skill_key, diff in domain_changes.items():
         safe_skill = shown(skill_key)
         if diff["added"]:
@@ -690,10 +754,44 @@ def _shown(name: str) -> str:
     return name if name.isprintable() else repr(name)
 
 
+def _print_declared(declared: dict) -> None:
+    """What a skill declares that changed: its tools first, as they matter most."""
+    if declared.get("tools_added"):
+        tools = ", ".join(_shown(tool) for tool in declared["tools_added"])
+        print(f"  tools added    {tools}  (HIGH)")
+    if declared.get("tools_removed"):
+        tools = ", ".join(_shown(tool) for tool in declared["tools_removed"])
+        print(f"  tools removed  {tools}")
+    for key in ("name", "description"):
+        if key in declared:
+            change = declared[key]
+            old, new = (
+                "(none)" if value is None else _shown(value)
+                for value in (change["locked"], change["current"])
+            )
+            print(f"  {key} changed")
+            print(f"    locked:  {old}")
+            print(f"    current: {new}")
+
+
 def _print_verify(report: dict, lock_file: str) -> None:
+    if "tools" in report:
+        for name, change in report["tools"].items():
+            parts = ["input schema" if p == "inputSchema" else p for p in change.get("parts", [])]
+            detail = f" ({' and '.join(parts)})" if parts else ""
+            print(f"{change['severity']}  {change['change']} tool {_shown(name)}{detail}")
+        if report["changed"]:
+            print(f"Changed since {_shown(lock_file)}: {len(report['tools'])} tool(s)")
+        else:
+            print(f"No changes since {_shown(lock_file)}")
+        return
     risk_changed = False
+    tools_added = 0
     for key, changes in report["skills"].items():
         print(_shown(key))
+        declared = changes.get("declared") or {}
+        _print_declared(declared)
+        tools_added += bool(declared.get("tools_added"))
         for kind in ("added", "removed", "changed"):
             for name in changes[kind]:
                 print(f"  {kind:<8} {_shown(name)}")
@@ -716,26 +814,48 @@ def _print_verify(report: dict, lock_file: str) -> None:
             f"{versions['current']}; new or changed rules can change a risk level."
         )
     if report["changed"]:
+        tools = f"; HIGH: {tools_added} skill(s) added allowed tools" if tools_added else ""
         print(
             f"\nChanged since {_shown(lock_file)}: {len(report['skills'])} skill(s) changed, "
-            f"{len(report['new_skills'])} new, {len(report['missing_skills'])} missing"
+            f"{len(report['new_skills'])} new, {len(report['missing_skills'])} missing{tools}"
         )
     else:
         print(f"No changes since {_shown(lock_file)}")
 
 
+def _print_new_findings(findings: list[dict]) -> None:
+    if not findings:
+        print("No new findings")
+    for finding in findings:
+        path = _shown(f"{finding['skill']}/{finding['file']}")
+        if finding["line_numbers"]:
+            path += ":" + ",".join(map(str, finding["line_numbers"]))
+        print(f"{path}  [{finding['id']}] {finding['severity']}  {finding['name']}")
+
+
 def cmd_verify(args) -> int:
     from skillshield.lock import LockError, verify
 
+    ignore = _load_ignore(args)
+    if isinstance(ignore, int):
+        return ignore
     try:
-        report = verify(Path(args.target), Path(args.lock))
+        report = verify(Path(args.target), Path(args.lock), rescan=args.rescan, ignore=ignore)
     except (LockError, OSError) as exc:
         print(f"Error: {_shown(str(exc))}")
         return 2
     if args.format == "json":
         print(json.dumps(report, indent=2, sort_keys=True))
+    elif args.rescan:
+        _print_new_findings(report["new_findings"])
     else:
         _print_verify(report, args.lock)
+    if args.rescan:
+        threshold = FAIL_ON[args.fail_on or "high"]
+        if threshold is None:
+            return 0
+        failing = LEVELS[LEVELS.index(threshold) :]
+        return int(any(f["severity"].upper() in failing for f in report["new_findings"]))
     return 1 if report["changed"] else 0
 
 
@@ -798,6 +918,7 @@ Examples:
   skillshield rules
   skillshield lock ./skills/
   skillshield verify ./skills/
+  skillshield verify ./skills/ --rescan --fail-on high
   cat SKILL.md | skillshield scan -
         """,
     )
@@ -820,6 +941,29 @@ Examples:
         help="Scan skill folders already installed for common coding agents",
     )
     p_scan.add_argument("--format", choices=["text", "json", "sarif"], default="text")
+    p_scan.add_argument(
+        "--exclude",
+        action="append",
+        default=None,
+        metavar="PATTERN",
+        help="Skip paths matching PATTERN relative to the scanned folder, "
+        "such as examples/* (repeatable)",
+    )
+    p_scan.add_argument(
+        "--no-recursive",
+        action="store_true",
+        help="Scan only the top folder, not subfolders",
+    )
+    p_scan.add_argument(
+        "--ext",
+        action="append",
+        default=None,
+        metavar="EXT",
+        help="Only scan files with this extension, replacing the default set, "
+        "such as md (repeatable); recognised rule files, JSONL tool "
+        "listings recognised from their first 64 KiB, and compiled "
+        "Python files are still read",
+    )
     p_scan.add_argument(
         "--fail-on",
         choices=list(FAIL_ON),
@@ -875,16 +1019,19 @@ Examples:
     # lock
     p_lock = sub.add_parser(
         "lock",
-        help="Record a hash of every file in each skill",
+        help="Record hashes for skills or a saved MCP tool listing",
         description=(
             "Record a SHA-256 hash of every file in each skill under TARGET, so later "
             "changes can be detected. A skill is a directory with a SKILL.md; if TARGET "
             "has one itself, TARGET is the skill. With --folder, TARGET is locked as one "
             "unit whether or not it holds a SKILL.md, such as an agent folder with only "
-            "CLAUDE.md or AGENTS.md."
+            "CLAUDE.md or AGENTS.md. For a saved MCP listing, record each tool name, "
+            "description and input schema by fingerprint."
         ),
     )
-    p_lock.add_argument("target", help="A skill directory, or a directory of skills")
+    p_lock.add_argument(
+        "target", help="A skill directory, a directory of skills or a saved MCP tool listing"
+    )
     p_lock.add_argument(
         "--output",
         "-o",
@@ -901,21 +1048,38 @@ Examples:
     # verify
     p_verify = sub.add_parser(
         "verify",
-        help="Report files added, removed or changed since the skills were locked",
+        help="Report files or MCP tools added, removed or changed since locking",
         description=(
-            "Hash the skills under TARGET again and compare them with the lock file. "
+            "Compare the skills or saved MCP tool listing at TARGET with the lock file. "
             "Exits 0 when nothing changed, 1 when something did, and 2 when it cannot "
             "verify: the lock file is missing, unreadable or unsupported, or the target "
             "or a skill cannot be read."
         ),
     )
-    p_verify.add_argument("target", help="A skill directory, or a directory of skills")
+    p_verify.add_argument(
+        "target", help="A skill directory, a directory of skills or a saved MCP tool listing"
+    )
     p_verify.add_argument(
         "--lock",
         default=DEFAULT_LOCK_FILE,
         help="The lock file to compare with (default: skillshield.lock)",
     )
     p_verify.add_argument("--format", choices=["text", "json"], default="text")
+    p_verify.add_argument(
+        "--rescan",
+        action="store_true",
+        help="Scan added and changed files and report only new findings",
+    )
+    p_verify.add_argument(
+        "--fail-on",
+        choices=list(FAIL_ON),
+        help="With --rescan, exit 1 for new findings at this severity or above (default: high)",
+    )
+    p_verify.add_argument(
+        "--ignore-file",
+        metavar="PATH",
+        help="With --rescan, accept findings listed in this trusted file",
+    )
     p_verify.set_defaults(func=cmd_verify)
 
     # rules
@@ -925,9 +1089,17 @@ Examples:
 
     args = p.parse_args()
     _escape_unencodable_output()
+    if (
+        args.command == "verify"
+        and not args.rescan
+        and (args.fail_on is not None or args.ignore_file is not None)
+    ):
+        p_verify.error("--fail-on and --ignore-file require --rescan")
     if args.command == "scan":
         if args.installed and args.target is not None:
             p_scan.error("cannot use --installed together with a target path")
+        if args.installed and (args.exclude or args.no_recursive):
+            p_scan.error("--exclude and --no-recursive apply to folder scans, not --installed")
         if not args.installed and args.target is None:
             p_scan.error("a target path or --installed is required")
     result = args.func(args)

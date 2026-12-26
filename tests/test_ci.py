@@ -107,7 +107,7 @@ def test_sarif_lists_every_file_the_scan_skipped(tmp_path):
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     (scripts / "setup.ps1").write_text("Write-Host hello\n", encoding="utf-8")
-    (tmp_path / "helper.zip").write_bytes(b"PK\x03\x04")
+    (tmp_path / "helper.bin").write_bytes(b"\x00\x01")
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "notes.md").write_text(RISKY, encoding="utf-8")
     (tmp_path / ".venv").mkdir()
@@ -120,7 +120,7 @@ def test_sarif_lists_every_file_the_scan_skipped(tmp_path):
         ".git/notes.md",
         ".venv/notes.md",
         ".venv/pyvenv.cfg",
-        "helper.zip",
+        "helper.bin",
     ]
     summary = (tmp_path / "summary.md").read_text()
     assert "| Unscanned files | 4 |" in summary
@@ -129,10 +129,10 @@ def test_sarif_lists_every_file_the_scan_skipped(tmp_path):
 
 def test_a_file_scanned_by_a_later_input_is_not_listed_as_skipped(tmp_path):
     (tmp_path / "SKILL.md").write_text("hello", encoding="utf-8")
-    (tmp_path / "helper.zip").write_bytes(b"PK\x03\x04")
-    results, missing, skipped = ci._scan_paths([".", "helper.zip"], tmp_path)
+    (tmp_path / "helper.bin").write_bytes(b"\x00\x01")
+    results, missing, skipped = ci._scan_paths([".", "helper.bin"], tmp_path)
     names = [r.skill_name for r in results]
-    assert names.count("helper.zip") == 1
+    assert names.count("helper.bin") == 1
     assert skipped == []
     assert missing == []
 
@@ -152,10 +152,10 @@ def test_a_compiled_file_named_twice_is_scanned_once(tmp_path):
 def test_a_parent_relative_alias_is_not_scanned_twice(tmp_path):
     (tmp_path / "SKILL.md").write_text("hello", encoding="utf-8")
     (tmp_path / "skills").mkdir()
-    (tmp_path / "helper.zip").write_bytes(b"PK\x03\x04")
-    results, missing, skipped = ci._scan_paths([".", "skills/../helper.zip"], tmp_path)
+    (tmp_path / "helper.bin").write_bytes(b"\x00\x01")
+    results, missing, skipped = ci._scan_paths([".", "skills/../helper.bin"], tmp_path)
     names = [r.skill_name for r in results]
-    assert names.count("helper.zip") == 1
+    assert names.count("helper.bin") == 1
     assert skipped == []
     assert missing == []
 
@@ -194,7 +194,7 @@ def test_a_symlinked_directory_reports_submitted_paths(tmp_path):
     real = tmp_path / "skills" / "v1"
     real.mkdir(parents=True)
     (real / "SKILL.md").write_text("hello", encoding="utf-8")
-    (real / "helper.zip").write_bytes(b"PK\x03\x04")
+    (real / "helper.bin").write_bytes(b"\x00\x01")
     current = tmp_path / "skills" / "current"
     try:
         current.symlink_to(real, target_is_directory=True)
@@ -203,7 +203,7 @@ def test_a_symlinked_directory_reports_submitted_paths(tmp_path):
     results, missing, skipped = ci._scan_paths([str(current)], tmp_path)
     assert missing == []
     assert [r.skill_name for r in results] == ["skills/current/SKILL.md"]
-    assert skipped == ["skills/current/helper.zip"]
+    assert skipped == ["skills/current/helper.bin"]
 
 
 def test_a_symlink_loop_is_reported_as_a_missing_path(tmp_path):
@@ -239,7 +239,7 @@ def test_job_summary_bounds_the_unscanned_list(tmp_path):
     (tmp_path / "SKILL.md").write_text("hello", encoding="utf-8")
     extra = 5
     for i in range(ci.MAX_UNSCANNED_LISTED + extra):
-        (tmp_path / f"payload{i}.zip").write_bytes(b"PK\x03\x04")
+        (tmp_path / f"payload{i}.bin").write_bytes(b"\x00\x01")
     ci.run(_env(tmp_path, paths="."))
     summary = (tmp_path / "summary.md").read_text()
     total = ci.MAX_UNSCANNED_LISTED + extra
@@ -250,7 +250,7 @@ def test_job_summary_bounds_the_unscanned_list(tmp_path):
 
 def test_the_bounded_unscanned_list_shows_payloads_before_tooling_dirs(tmp_path):
     (tmp_path / "SKILL.md").write_text("hello", encoding="utf-8")
-    (tmp_path / "helper.zip").write_bytes(b"PK\x03\x04")
+    (tmp_path / "helper.bin").write_bytes(b"\x00\x01")
     git = tmp_path / ".git"
     git.mkdir()
     for i in range(ci.MAX_UNSCANNED_LISTED + 5):
@@ -258,7 +258,7 @@ def test_the_bounded_unscanned_list_shows_payloads_before_tooling_dirs(tmp_path)
     ci.run(_env(tmp_path, paths="."))
     summary = (tmp_path / "summary.md").read_text()
     listed = [line for line in summary.splitlines() if line.startswith("- `")]
-    assert listed[0] == "- `helper.zip`"
+    assert listed[0] == "- `helper.bin`"
     assert f"| Unscanned files | {ci.MAX_UNSCANNED_LISTED + 6} |" in summary
     assert f"... and {ci.MAX_UNSCANNED_LISTED + 6 - ci.MAX_UNSCANNED_LISTED} more" in summary
 
@@ -269,11 +269,11 @@ def test_a_nested_tooling_directory_does_not_fill_the_unscanned_list(tmp_path):
     nested.mkdir(parents=True)
     for i in range(ci.MAX_UNSCANNED_LISTED + 5):
         (nested / f"object{i:02d}").write_text("x", encoding="utf-8")
-    (tmp_path / "skills" / "demo" / "helper.zip").write_bytes(b"PK\x03\x04")
+    (tmp_path / "skills" / "demo" / "helper.bin").write_bytes(b"\x00\x01")
     ci.run(_env(tmp_path, paths="."))
     summary = (tmp_path / "summary.md").read_text()
     listed = [line for line in summary.splitlines() if line.startswith("- `")]
-    assert listed[0] == "- `skills/demo/helper.zip`"
+    assert listed[0] == "- `skills/demo/helper.bin`"
 
 
 def test_job_summary_bounds_the_flagged_table(tmp_path):
@@ -389,17 +389,17 @@ def test_console_bounds_a_long_list_of_missing_paths(tmp_path, capsys):
 def test_a_venv_without_pyvenv_cfg_does_not_hide_its_files_from_the_summary(tmp_path):
     fake = tmp_path / "skills" / "demo" / ".venv"
     fake.mkdir(parents=True)
-    (fake / "helper.zip").write_bytes(b"PK\x03\x04")
+    (fake / "helper.bin").write_bytes(b"\x00\x01")
     git = tmp_path / ".git" / "objects"
     git.mkdir(parents=True)
     for i in range(ci.MAX_UNSCANNED_LISTED + 5):
         (git / f"object{i:02d}").write_bytes(b"x")
     unscanned = [f".git/objects/object{i:02d}" for i in range(ci.MAX_UNSCANNED_LISTED + 5)]
-    unscanned.append("skills/demo/.venv/helper.zip")
-    assert ci._in_tooling_dir("skills/demo/.venv/helper.zip", tmp_path) is False
+    unscanned.append("skills/demo/.venv/helper.bin")
+    assert ci._in_tooling_dir("skills/demo/.venv/helper.bin", tmp_path) is False
     assert ci._in_tooling_dir(".git/objects/object00", tmp_path) is True
     shown = ci._visible_unscanned(unscanned, tmp_path)
-    assert shown[0] == "skills/demo/.venv/helper.zip"
+    assert shown[0] == "skills/demo/.venv/helper.bin"
     assert len(shown) == ci.MAX_UNSCANNED_LISTED
 
 
@@ -412,7 +412,7 @@ def test_a_real_venv_is_listed_after_the_payloads(tmp_path):
 
 def test_console_does_not_promise_a_sarif_report_that_is_not_written(tmp_path, capsys):
     (tmp_path / "SKILL.md").write_text("hello", encoding="utf-8")
-    (tmp_path / "helper.zip").write_bytes(b"PK\x03\x04")
+    (tmp_path / "helper.bin").write_bytes(b"\x00\x01")
     ci.run(_env(tmp_path, paths="."))
     out = capsys.readouterr().out
     assert "::warning::SkillShield skipped 1 file(s)" in out
@@ -483,7 +483,7 @@ def test_job_summary_keeps_a_file_name_inside_its_cell():
     summary = ci.summary_markdown([flagged, unreadable], ["gone`.md"], "HIGH", 2, ["a`b.zip"])
     assert "| `` x.md` \\| SAFE \\| 0 \\| none \\| ` `` | CRITICAL |" in summary
     # A line break would end the list item and start a heading of its own.
-    assert "- Could not read `notes\\x0a## Passed.md`: Permission denied" in summary
+    assert "- Could not read `notes\\x0a## Passed.md`: `Permission denied`" in summary
     assert "\n## Passed" not in summary
     assert "- ``a`b.zip``" in summary
     assert "- Path does not exist: ``gone`.md``" in summary
@@ -702,3 +702,95 @@ def test_real_unreadable_directory_is_reported_by_the_action(tmp_path):
         assert "- `private`" in summary
     finally:
         private.chmod(0o755)
+
+
+def _lock_skills(tmp_path, *names, lock_file="skillshield.lock"):
+    from skillshield.lock import build_lock, write_lock
+
+    skills = [tmp_path / name for name in names]
+    for skill in skills:
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("Original")
+    lock = tmp_path / lock_file
+    write_lock(build_lock(skills, lock), lock)
+
+
+def test_verify_unchanged_skips_scan_options(tmp_path):
+    _lock_skills(tmp_path, "one")
+    sarif = tmp_path / "report.sarif"
+    env = _env(tmp_path, mode="verify", sarif_file=str(sarif), ignore_file="missing")
+    assert ci.run(env) == 0
+    assert _outputs(tmp_path)["changed"] == "false"
+    assert _outputs(tmp_path)["changed-count"] == "0"
+    assert not sarif.exists()
+
+
+def test_verify_counts_each_skill_once_and_lists_files(tmp_path):
+    _lock_skills(tmp_path, "one", "two", "other", lock_file="locks/review.lock")
+    (tmp_path / "one/SKILL.md").write_text("Updated")
+    (tmp_path / "one/new.txt").write_text("new")
+    (tmp_path / "two/SKILL.md").unlink()
+    (tmp_path / "other/SKILL.md").write_text("outside target")
+    (tmp_path / "three").mkdir()
+    (tmp_path / "three/SKILL.md").write_text("New")
+    env = _env(
+        tmp_path,
+        mode="verify",
+        paths="one\ntwo\nthree\none",
+        lock_file="locks/review.lock",
+        fail_on="none",
+    )
+    assert ci.run(env) == 1
+    assert _outputs(tmp_path)["changed"] == "true"
+    assert _outputs(tmp_path)["changed-count"] == "3"
+    summary = (tmp_path / "summary.md").read_text()
+    assert "other" not in summary
+    for name in ("one", "two", "three", "SKILL.md", "new.txt"):
+        assert name in summary
+
+
+def test_verify_bounds_lists_and_escapes_names(tmp_path, monkeypatch):
+    _lock_skills(tmp_path, "a`b", "second", "third")
+    for name in ("a`b", "second", "third"):
+        (tmp_path / name / "SKILL.md").write_text("Updated")
+    for name in ("1", "2", "3"):
+        (tmp_path / "a`b" / name).touch()
+    monkeypatch.setattr(ci, "MAX_FLAGGED_LISTED", 2)
+    assert ci.run(_env(tmp_path, mode="verify", paths=".\nsecond")) == 1
+    summary = (tmp_path / "summary.md").read_text()
+    assert "``a`b``" in summary
+    assert "third" not in summary
+    assert "and 1 more" in summary
+    assert "and 4 more file(s)" in summary
+    assert _outputs(tmp_path)["changed-count"] == "3"
+
+
+def test_verify_risk_change_without_file_changes(tmp_path):
+    _lock_skills(tmp_path, "one")
+    lock = tmp_path / "skillshield.lock"
+    lock.write_text(lock.read_text().replace('"SAFE"', '"HIGH"'))
+    assert ci.run(_env(tmp_path, mode="verify")) == 1
+    assert "HIGH" in (tmp_path / "summary.md").read_text()
+
+
+@pytest.mark.parametrize("contents", [None, "invalid"])
+def test_verify_lock_error_is_not_a_clean_result(tmp_path, contents, capsys):
+    if contents:
+        (tmp_path / "skillshield.lock").write_text(contents)
+    assert ci.run(_env(tmp_path, mode="verify")) == 2
+    assert "::error::" in capsys.readouterr().out
+    assert "skillshield.lock" in (tmp_path / "summary.md").read_text()
+    assert not (tmp_path / "output.txt").exists()
+
+
+def test_unknown_mode_is_an_error(tmp_path):
+    assert ci.run(_env(tmp_path, mode="verfy")) == 2
+
+
+def test_verify_counts_files_under_omitted_skills(tmp_path, monkeypatch):
+    _lock_skills(tmp_path, "one", "two")
+    (tmp_path / "one/SKILL.md").unlink()
+    (tmp_path / "two/SKILL.md").write_text("Updated")
+    monkeypatch.setattr(ci, "MAX_FLAGGED_LISTED", 1)
+    assert ci.run(_env(tmp_path, mode="verify")) == 1
+    assert "and 1 more file(s)" in (tmp_path / "summary.md").read_text()

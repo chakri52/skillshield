@@ -1,11 +1,13 @@
 """
-Run a SkillShield scan in CI and report the result.
+Scan or verify skills in CI and report the result.
 
 This is what the SkillShield GitHub Action runs. It can also be used from any
 CI system with ``python -m skillshield.ci``. Settings come from environment
 variables, so CI inputs never have to be pasted into a shell command:
 
-    SKILLSHIELD_PATHS         Files or directories to scan, one per line (default ".")
+    SKILLSHIELD_MODE          scan (default) or verify
+    SKILLSHIELD_LOCK_FILE     Lock file to verify against (default "skillshield.lock")
+    SKILLSHIELD_PATHS         Targets, one per line (default ".")
     SKILLSHIELD_FAIL_ON       Fail at this risk level or above:
                               critical, high, medium, low or none (default "high")
     SKILLSHIELD_MIN_SEVERITY  Ignore findings below this severity (default "info")
@@ -18,7 +20,7 @@ variables, so CI inputs never have to be pasted into a shell command:
 When running in GitHub Actions it also writes a job summary
 (GITHUB_STEP_SUMMARY) and step outputs (GITHUB_OUTPUT).
 
-Exit codes: 0 pass, 1 a skill is at or above the fail-on level, 2 a path does
+Exit codes: 0 pass, 1 a skill changed or reached the fail-on level, 2 a path does
 not exist, a file could not be read, or a setting is invalid.
 """
 
@@ -30,6 +32,7 @@ import re
 import sys
 from pathlib import Path
 
+from skillshield.archives import archive_kind, is_archive, is_archive_in
 from skillshield.models import BatchScanReport, SkillScanResult, missing_source_note
 from skillshield.rules import Severity, _escape_control_characters
 from skillshield.sarif import report_to_sarif
@@ -84,9 +87,11 @@ def _display_path(path: Path, workspace: Path) -> str:
         return absolute.as_posix()
 
 
-def _scan_identity(path: Path) -> tuple[Path, bool]:
+def _scan_identity(path: Path) -> tuple[Path, str]:
     """Identity for deduplication: resolved target plus how the file is scanned."""
-    return (_normalised(path), path.suffix.lower() in COMPILED_PYTHON_EXTENSIONS)
+    if path.suffix.lower() in COMPILED_PYTHON_EXTENSIONS:
+        return (_normalised(path), "compiled")
+    return (_normalised(path), archive_kind(path.name))
 
 
 def _is_scanned(path: Path, root: Path) -> bool:
@@ -103,6 +108,8 @@ def _is_scanned(path: Path, root: Path) -> bool:
         current = current / part
         if _dir_is_skipped(current):
             return False
+    if is_archive(path.name):
+        return is_archive_in(path, root)
     return (
         suffix in SKILL_EXTENSIONS
         or _is_agent_rule_file(path)
@@ -120,8 +127,9 @@ def _scan_paths(
     missing: list[str] = []
     skipped: list[tuple[Path, str]] = []
     walk_error_displays: list[str] = []
+    unscanned_members: list[str] = []
     reported_walk_errors: set[Path] = set()
-    scanned: set[tuple[Path, bool]] = set()
+    scanned: set[tuple[Path, str]] = set()
     for raw in paths:
         p = Path(raw)
         if not p.is_absolute():
@@ -196,8 +204,11 @@ def _scan_paths(
             # Name the file as it was submitted, not by the target of a symlink.
             display = p / f.relative_to(key) if directory else f
             result.skill_name = _display_path(display, workspace)
+            folder = result.skill_name[: -len(f.name)]
+            unscanned_members.extend(f"{folder}{member}" for member in result.unscanned_members)
             results.append(result)
     unscanned = [display for f, display in skipped if _scan_identity(f) not in scanned]
+    unscanned.extend(unscanned_members)
     unscanned.extend(walk_error_displays)
     return results, missing, list(dict.fromkeys(unscanned))
 
@@ -329,13 +340,15 @@ def summary_markdown(
             lines.append(f"| ... and {omitted_flagged} more, not listed here | | | |")
         lines.append("")
     for r in errors[:MAX_ERRORS_LISTED]:
-        lines.append(f"- Could not read {_md_code(r.skill_name)}: {r.error}")
+        lines.append(f"- Could not read {_md_code(r.skill_name)}: {_md_code(r.error)}")
     omitted_errors = len(errors) - MAX_ERRORS_LISTED
     if omitted_errors > 0:
         lines.append(f"- ... and {omitted_errors} more, not listed here")
     incomplete = [r for r in results if not r.scan_complete]
     for r in incomplete[:MAX_ERRORS_LISTED]:
-        lines.append(f"- Scan of {_md_code(r.skill_name)} is incomplete: {r.scan_warning}")
+        lines.append(
+            f"- Scan of {_md_code(r.skill_name)} is incomplete: {_md_code(r.scan_warning)}"
+        )
     if len(incomplete) > MAX_ERRORS_LISTED:
         lines.append(f"- ... and {len(incomplete) - MAX_ERRORS_LISTED} more, not listed here")
     for m in missing[:MAX_ERRORS_LISTED]:
@@ -459,15 +472,26 @@ def _write(path: str | None, text: str, mode: str = "w") -> None:
 def read_settings(env: dict[str, str]) -> dict:
     """Read and check the settings from environment variables."""
     paths = [p.strip() for p in env.get("SKILLSHIELD_PATHS", ".").splitlines() if p.strip()]
+    workspace = env.get("SKILLSHIELD_WORKSPACE") or env.get("GITHUB_WORKSPACE") or os.getcwd()
+    mode = env.get("SKILLSHIELD_MODE", "").strip().lower() or "scan"
+    if mode not in ("scan", "verify"):
+        raise SettingError(f"mode must be scan or verify; got {mode!r}")
+    if mode == "verify":
+        return {
+            "mode": mode,
+            "paths": paths or ["."],
+            "workspace": Path(workspace),
+            "lock_file": env.get("SKILLSHIELD_LOCK_FILE", "").strip() or "skillshield.lock",
+        }
     fail_on_raw = env.get("SKILLSHIELD_FAIL_ON", "high").strip().lower() or "high"
     if fail_on_raw not in FAIL_ON:
         raise SettingError(f"fail-on must be one of {', '.join(FAIL_ON)}; got {fail_on_raw!r}")
     sev_raw = env.get("SKILLSHIELD_MIN_SEVERITY", "info").strip().lower() or "info"
     if sev_raw not in SEVERITIES:
         raise SettingError(f"min-severity must be one of {', '.join(SEVERITIES)}; got {sev_raw!r}")
-    workspace = env.get("SKILLSHIELD_WORKSPACE") or env.get("GITHUB_WORKSPACE") or os.getcwd()
     return {
         "paths": paths or ["."],
+        "mode": mode,
         "fail_on": FAIL_ON[fail_on_raw],
         "min_severity": SEVERITIES[sev_raw],
         "sarif_file": env.get("SKILLSHIELD_SARIF_FILE", "").strip() or None,
@@ -476,13 +500,79 @@ def read_settings(env: dict[str, str]) -> dict:
     }
 
 
+def _run_verify(env: dict[str, str], paths: list[str], workspace: Path, lock_file: str) -> int:
+    from skillshield.lock import LockError, verify
+
+    # Use the lock's spelling of each skill so overlapping paths count it once.
+    changes: dict[str, str] = {}
+    details: dict[str, dict] = {}
+    errors = []
+    for path in dict.fromkeys(paths):
+        try:
+            report = verify(workspace / path, workspace / lock_file)
+            if "skills" not in report:
+                raise LockError(f"{lock_file} is not a skill lock")
+        except (LockError, OSError) as exc:
+            errors.append(str(exc))
+            continue
+        for name in report["new_skills"]:
+            changes[name] = "New"
+        for name in report["missing_skills"]:
+            changes[name] = "Missing"
+        for name, diff in report["skills"].items():
+            changes[name] = "Changed"
+            details[name] = diff
+
+    count = len(changes)
+    exit_code = 2 if errors else int(bool(count))
+    verdict = {0: "Passed", 1: "Failed", 2: "Error"}[exit_code]
+    lines = [f"## SkillShield verify: {verdict}", "", f"{count} changed skill(s).", ""]
+    # Bound the files across the whole summary, not once per skill.
+    listed_files = omitted_files = 0
+    for index, name in enumerate(sorted(changes)):
+        shown = index < MAX_FLAGGED_LISTED
+        if shown:
+            lines.append(f"- {changes[name]} skill {_md_code(name)}")
+        if name not in details:
+            continue
+        diff = details[name]
+        risk = diff["risk_level"]
+        if shown and risk["locked"] != risk["current"]:
+            lines.append(f"  - Risk: {_md_code(risk['locked'])} → {_md_code(risk['current'])}")
+        for kind in ("added", "removed", "changed"):
+            files = diff[kind]
+            visible = files[: MAX_FLAGGED_LISTED - listed_files] if shown else []
+            for file in visible:
+                lines.append(f"  - {kind.title()} {_md_code(file)}")
+            listed_files += len(visible)
+            omitted_files += len(files) - len(visible)
+    if count > MAX_FLAGGED_LISTED:
+        lines.append(f"- ... and {count - MAX_FLAGGED_LISTED} more skill(s), not listed here")
+    if omitted_files:
+        lines.append(f"- ... and {omitted_files} more file(s), not listed here")
+    for error in errors[:MAX_ERRORS_LISTED]:
+        lines.append(f"- Could not verify: {_md_code(error)}")
+        print(f"::error::SkillShield: {_command_data(error)}")
+    if len(errors) > MAX_ERRORS_LISTED:
+        lines.append(f"- ... and {len(errors) - MAX_ERRORS_LISTED} more errors, not listed here")
+    _write(env.get("GITHUB_STEP_SUMMARY"), "\n".join(lines) + "\n", "a")
+    print(f"SkillShield verify: {verdict}. {count} changed skill(s).")
+    if not errors:
+        outputs = f"changed={str(bool(count)).lower()}\nchanged-count={count}\n"
+        _write(env.get("GITHUB_OUTPUT"), outputs, "a")
+    return exit_code
+
+
 def run(env: dict[str, str]) -> int:
-    """Run a scan with the given environment and return the exit code."""
+    """Scan or verify with the given environment and return the exit code."""
     try:
         s = read_settings(env)
     except SettingError as e:
         print(f"::error::SkillShield: {e}")
         return 2
+
+    if s["mode"] == "verify":
+        return _run_verify(env, s["paths"], s["workspace"], s["lock_file"])
 
     from skillshield.ignore import IgnoreFileError, find_default, load
 

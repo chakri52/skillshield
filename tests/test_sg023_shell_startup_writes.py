@@ -6,7 +6,12 @@ import time
 import pytest
 
 from skillshield import SkillScanner
-from skillshield.rules import ALL_RULES, RULE_AUTHORIZED_KEYS_WRITE, RULE_SHELL_STARTUP_WRITE
+from skillshield.rules import (
+    ALL_RULES,
+    RULE_AUTHORIZED_KEYS_WRITE,
+    RULE_AUTOSTART,
+    RULE_SHELL_STARTUP_WRITE,
+)
 
 
 def _scan(tmp_path, text, name="SKILL.md"):
@@ -111,6 +116,55 @@ def test_shell_startup_writes_are_flagged(tmp_path, line):
 def test_authorized_keys_writes_are_flagged(tmp_path, line):
     findings = _keys(tmp_path, f"Setup:\n\n{line}\n")
     assert len(findings) == 1, line
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sh -c 'echo helper >> {}'",
+        "bash -ec 'cd /tmp; echo helper >> {}'",
+        'sh -c "echo helper >> {}"',
+        'sh -c "cd /tmp; ls" >> {}',
+        "sh -c \"echo 'a b' >> {}\"",
+        '{{"command": "bash -c \\"echo helper >> {}\\""}}',
+        "echo foo'bar ' >> {}",
+        "echo foo'bar baz' >> {}",
+        "echo foo'bar' > {}",
+        "grep -q x notes.txt || sh -c 'echo helper >> {}'",
+        "echo x' ' > {}",
+        "sh -c 'sh -c \"echo helper\"' >> {}",
+        "echo ready; sh -c 'echo helper >> {}'",
+        "Copy the users' list, then run echo 'helper' >> {}",
+        "If you don't have it, run `echo helper >> {}`",
+        "Then copy the users' files and run echo helper >> {}",
+        "echo a-> {}",
+        "echo a->> {}",
+    ],
+)
+def test_quotes_and_hyphens_before_a_redirect_do_not_hide_it(command):
+    assert RULE_SHELL_STARTUP_WRITE.match(command.format("~/.bashrc")) != []
+    assert RULE_AUTHORIZED_KEYS_WRITE.match(command.format("~/.ssh/authorized_keys")) != []
+    assert RULE_AUTOSTART.match(command.format("/etc/cron.d/helper")) != []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep 'x > {}' notes.txt",
+        "sh -c 'grep \"x > {}\" notes.txt'",
+        "grep -c 'x > {}' notes.txt",
+        "echo foo'bar > {}'",
+        "echo foo'bar > {} more text'",
+        'echo sh -c "echo helper > {}"',
+        'grep sh -c "echo helper > {}"',
+        "report.html -> {}",
+        "report.html --> {}",
+    ],
+)
+def test_a_redirect_in_a_text_argument_is_not_flagged(command):
+    assert RULE_SHELL_STARTUP_WRITE.match(command.format("~/.bashrc")) == []
+    assert RULE_AUTHORIZED_KEYS_WRITE.match(command.format("~/.ssh/authorized_keys")) == []
+    assert RULE_AUTOSTART.match(command.format("/etc/cron.d/helper")) == []
 
 
 def test_two_files_on_two_lines_are_two_snippets(tmp_path):
@@ -218,6 +272,8 @@ def test_rules_are_registered_once_with_owasp_tags():
         "~/.bashrc/" + "a" * 200_000,
         ("echo x >> ~/.bashrc\n" * 20_000),
         "tee" + " -a" * 20_000,
+        "sh -c 'tee " + "--a " * 50 + "; cat ~/.bashrc ~/.ssh/authorized_keys'",
+        "sh -c 'a; echo > ~/.bashrc " * 10_000,
         "~/.bashrc/" * 20_000,
         "cat ~/.bashrc " * 20_000,
         "cat ~/.ssh/authorized_keys " * 20_000,
@@ -233,6 +289,8 @@ def test_rules_are_registered_once_with_owasp_tags():
         "long-path",
         "many-lines",
         "repeated-tee-flag",
+        "tee-options-before-a-break",
+        "repeated-scripts",
         "one-token-of-names",
         "many-reads-on-one-line",
         "many-key-reads-on-one-line",

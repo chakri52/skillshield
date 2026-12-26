@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import fnmatch
 import importlib.util
 import json
 import os
@@ -12,11 +13,20 @@ import sys
 import time
 import unicodedata
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath
 
+from skillshield.archives import (
+    has_archive_extension,
+    is_archive,
+    is_archive_in,
+    is_office_text,
+    office_text,
+    read_archive_file,
+)
 from skillshield.domains import extract_domains
+from skillshield.frontmatter import parse_frontmatter, source_lines
 from skillshield.mcp import ListingError, ToolListing, parse_listing
 from skillshield.models import BatchScanReport, Finding, SkillScanResult
 from skillshield.rules import (
@@ -24,13 +34,17 @@ from skillshield.rules import (
     _FILLER_MIN_CHARS,
     ALL_RULES,
     RULE_COMPILED_PYTHON,
+    RULE_ENCRYPTED_ARCHIVE,
     RULE_FILLER_PADDING,
+    RULE_OVERSIZED_DESCRIPTION,
     RULE_TOOL_SHADOWING,
+    RULE_UNRESTRICTED_SHELL_TOOLS,
     Rule,
     Severity,
     _check_hidden_html_comments,
     _escape_control_characters,
     _is_hidden_comment_body,
+    _prompt_injection_severity,
     _text_without_filler,
     find_tool_shadowing,
     hidden_tag_match_details,
@@ -186,7 +200,7 @@ def _mark_snippets_in_comments(
     return marked + snippets[_MAX_SNIPPETS_LOCATED:]
 
 
-def _is_agent_rule_file(path: Path) -> bool:
+def _is_agent_rule_file(path: PurePath) -> bool:
     if path.name in _AGENT_RULE_FILENAMES or path.name.startswith(".roorules-"):
         return True
     return any(
@@ -197,6 +211,26 @@ def _is_agent_rule_file(path: Path) -> bool:
         )
         for parent in path.parents
     )
+
+
+# How many unreadable archive members an error message names.
+_MAX_ARCHIVE_ERRORS = 5
+
+
+def _member_encoding(data: bytes) -> str:
+    return "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8"
+
+
+def _is_text_member(path: PurePosixPath, data: bytes) -> bool:
+    """Whether a folder scan would read this archive member if it were unpacked."""
+    if path.suffix.lower() in SKILL_EXTENSIONS or _is_agent_rule_file(path):
+        return True
+    if path.suffix.lower() == ".jsonl":
+        try:
+            return parse_listing(decode_text(data, _member_encoding(data)), path.suffix) is not None
+        except ListingError:
+            return True
+    return not path.suffix and data.startswith(b"#!") and b"\0" not in data[:512]
 
 
 # Files that can hold an MCP tool listing. A .json file is always scanned; a .jsonl
@@ -226,7 +260,7 @@ _AGENT_SETTINGS_IN_FOLDER = {
 }
 
 
-def _is_agent_settings_file(path: Path) -> bool:
+def _is_agent_settings_file(path: PurePath) -> bool:
     return path.name in _AGENT_SETTINGS_NAMES or (path.parent.name, path.name) in (
         _AGENT_SETTINGS_IN_FOLDER
     )
@@ -263,7 +297,17 @@ def _is_tool_listing_file(path: Path) -> bool:
 COMPILED_PYTHON_EXTENSIONS = {".pyc", ".pyo"}
 
 # Directories that hold tooling or dependencies, never skills the repo ships.
-SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", ".mypy_cache"}
+SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".tox",
+    ".mypy_cache",
+    "dist",
+    "build",
+}
 
 _LOCAL_ENV_NAMES = {"venv", ".venv"}
 
@@ -274,8 +318,11 @@ def _dir_is_skipped(directory: Path) -> bool:
     A venv name alone proves nothing: a skill can ship its own .venv/ to hide
     bytecode from the scanner. Only a directory that carries pyvenv.cfg next
     to its interpreter is a real local environment; anything else is scanned.
+
+    Folder names are tooling conventions, so they are matched casefolded:
+    NODE_MODULES/, __PYCACHE__/ and .GIT/ are tooling folders too (#387).
     """
-    name = directory.name
+    name = directory.name.casefold()
     if name not in SKIP_DIRS:
         return False
     if name in _LOCAL_ENV_NAMES and not (directory / "pyvenv.cfg").is_file():
@@ -295,6 +342,23 @@ def _skipped_folder(path: Path, base: Path) -> Path | None:
         if _dir_is_skipped(current):
             return current
     return None
+
+
+def _matches_exclude(path: Path, base: Path, patterns: Iterable[str]) -> bool:
+    """Whether a user pattern leaves path out, matched on its relative path.
+
+    A pattern can name the file itself ("examples/*") or a folder above it
+    ("examples"). Paths are matched with "/" separators on every platform.
+    """
+    relative = path.relative_to(base)
+    candidates = [relative.as_posix()]
+    for depth in range(1, len(relative.parts)):
+        candidates.append(Path(*relative.parts[:depth]).as_posix())
+    for pattern in patterns:
+        pat = str(pattern).replace("\\", "/").rstrip("/")
+        if pat and any(fnmatch.fnmatch(candidate, pat) for candidate in candidates):
+            return True
+    return False
 
 
 def compiled_source_path(path: Path) -> Path:
@@ -459,6 +523,15 @@ def _pattern_line_numbers(text: str, pattern: re.Pattern[str]) -> list[int]:
 
 _MIN_BASE64_CHARS = 60
 _BASE64_RE = re.compile(rf"[A-Za-z0-9+/]{{{_MIN_BASE64_CHARS},}}={{0,2}}")
+# Shorter standalone runs are still decoded and read (#361): a short encoded
+# instruction is only a few dozen characters, well under the obfuscation
+# reporting threshold above. Standalone token boundaries keep ordinary long
+# identifiers and URL segments from becoming decode candidates.
+_MIN_DECODE_BASE64_CHARS = 24
+_BASE64_CANDIDATE_RE = re.compile(
+    rf"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/]{{{_MIN_DECODE_BASE64_CHARS},}}={{0,2}}"
+    r"(?![A-Za-z0-9+/_-])"
+)
 # Maximum size of one Base64 payload.
 _MAX_BASE64_CHARS = 64 * 1024
 # Maximum combined size of Base64 candidates processed in one scan.
@@ -482,6 +555,7 @@ def _decode_base64_payloads(
     line_map: list[int] | None = None,
     extra_text: str | None = None,
     extra_view: _NormalisedView | None = None,
+    short_candidates: bool = False,
 ) -> tuple[list[tuple[str, int]], str]:
     """Decode the Base64 runs in text that hold mostly printable UTF-8 text.
 
@@ -503,43 +577,63 @@ def _decode_base64_payloads(
 
     # Spans (start, end) in `text` of the raw runs, in order, with the run itself.
     raw_spans: list[tuple[int, int, str]] = []
+    # The long-run pattern always applies, so a payload glued to neighbours
+    # (`_payload_`) is still found exactly as before; the standalone-token
+    # pattern only adds the shorter candidates.
+    patterns = (_BASE64_RE, _BASE64_CANDIDATE_RE) if short_candidates else (_BASE64_RE,)
 
     def _iter_candidates() -> Iterator[tuple[str, int, bool, tuple[int, int] | None]]:
         seen_raw: set[tuple[str, int]] = set()
+        seen_spans: set[tuple[int, int]] = set()
         # Newline positions once, for the line of each payload.
         newline_positions = [i for i, char in enumerate(text) if char == "\n"]
-        for match in _BASE64_RE.finditer(text):
-            encoded = match.group(0)
-            line_number = bisect_right(newline_positions, match.start()) + 1
-            if extra_text is not None:
-                seen_raw.add((encoded, line_number))
-                raw_spans.append((match.start(), match.end(), encoded))
-            yield encoded, line_number, False, None
+        for pattern in patterns:
+            for match in pattern.finditer(text):
+                span = (match.start(), match.end())
+                if span in seen_spans:
+                    continue
+                seen_spans.add(span)
+                encoded = match.group(0)
+                line_number = bisect_right(newline_positions, match.start()) + 1
+                if extra_text is not None:
+                    seen_raw.add((encoded, line_number))
+                    raw_spans.append((match.start(), match.end(), encoded))
+                yield encoded, line_number, False, None
+        # The long pattern runs before the short one, so spans are appended
+        # out of order; the normalised pass binary-searches them, so restore
+        # source order first or its slice can come back empty.
+        raw_spans.sort(key=lambda span: (span[0], span[1]))
         if extra_text is not None and extra_text != text:
             seen_extra: set[tuple[str, int] | tuple[str, int, int, int]] = set()
+            seen_extra_spans: set[tuple[int, int]] = set()
             extra_newlines = [i for i, char in enumerate(extra_text) if char == "\n"]
-            for match in _BASE64_RE.finditer(extra_text):
-                encoded = match.group(0)
-                line_number = bisect_right(extra_newlines, match.start()) + 1
-                if (encoded, line_number) in seen_raw:
-                    continue
-                span: tuple[int, int] | None = None
-                if len(encoded) > _MAX_BASE64_CHARS:
-                    # Each oversized occurrence is judged on its own source span.
-                    key: tuple[str, int] | tuple[str, int, int, int] = (
-                        encoded,
-                        line_number,
-                        match.start(),
-                        match.end(),
-                    )
-                    if extra_view is not None:
-                        span = extra_view.map_span(match.start(), match.end())
-                else:
-                    key = (encoded, line_number)
-                if key in seen_extra:
-                    continue
-                seen_extra.add(key)
-                yield encoded, line_number, True, span
+            for pattern in patterns:
+                for match in pattern.finditer(extra_text):
+                    extra_span = (match.start(), match.end())
+                    if extra_span in seen_extra_spans:
+                        continue
+                    seen_extra_spans.add(extra_span)
+                    encoded = match.group(0)
+                    line_number = bisect_right(extra_newlines, match.start()) + 1
+                    if (encoded, line_number) in seen_raw:
+                        continue
+                    span: tuple[int, int] | None = None
+                    if len(encoded) > _MAX_BASE64_CHARS:
+                        # Each oversized occurrence is judged on its own source span.
+                        key: tuple[str, int] | tuple[str, int, int, int] = (
+                            encoded,
+                            line_number,
+                            match.start(),
+                            match.end(),
+                        )
+                        if extra_view is not None:
+                            span = extra_view.map_span(match.start(), match.end())
+                    else:
+                        key = (encoded, line_number)
+                    if key in seen_extra:
+                        continue
+                    seen_extra.add(key)
+                    yield encoded, line_number, True, span
 
     for encoded, line_number, from_extra, span in _iter_candidates():
         # The warning names the original file. The line stored with a payload stays in this
@@ -610,6 +704,150 @@ def _decode_base64_payloads(
     if oversized > 1:
         skipped[0] += f" (and {oversized - 1:,} more over the limit)"
     return decoded_payloads, "; ".join(skipped)
+
+
+# Hex payloads are decoded and read the same way (#361): a continuous hex
+# string, or a list of 0xNN bytes. Checksums and IDs decode to binary and are
+# filtered out by the UTF-8/printable tests, so they add no findings.
+_MAX_HEX_BYTES = 32 * 1024
+_MAX_TOTAL_HEX_CHARS = 1024 * 1024
+_HEX_RUN_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{32,}(?![0-9A-Fa-f])")
+_HEX_BYTE_RE = re.compile(r"[0-9A-Fa-f]{2}")
+_HEX_BYTE_LIST_RE = re.compile(r"(?:0[xX][0-9A-Fa-f]{2}(?:\s*,\s*|\s+)?){8,}")
+
+
+def _decoded_utf8_text(raw: bytes) -> str | None:
+    """``raw`` as mostly printable UTF-8 text, or None when it is not text."""
+    try:
+        decoded = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except UnicodeDecodeError:
+        return None
+    if not decoded:
+        return None
+    printable = sum(char.isprintable() or char in "\r\n\t" for char in decoded)
+    return decoded if printable / len(decoded) >= _MIN_PRINTABLE_RATIO else None
+
+
+def _decode_hex_payloads(
+    text: str, *, line_map: list[int] | None = None
+) -> tuple[list[tuple[str, int]], str]:
+    """Decode hex runs and 0xNN byte lists in ``text`` that hold printable UTF-8.
+
+    Candidates are collected as spans with their byte counts only; the size
+    and aggregate budgets are enforced before any candidate is converted, so
+    a megabyte-long byte list costs a scan, not a megabyte of ints and bytes.
+    """
+    newline_positions = [i for i, char in enumerate(text) if char == "\n"]
+    # (start, end, byte_count, is_byte_list), in source order.
+    candidates: list[tuple[int, int, int, bool]] = []
+    for match in _HEX_RUN_RE.finditer(text):
+        if (match.end() - match.start()) % 2:
+            continue
+        candidates.append((match.start(), match.end(), (match.end() - match.start()) // 2, False))
+    for match in _HEX_BYTE_LIST_RE.finditer(text):
+        byte_count = sum(1 for _pair in _HEX_BYTE_RE.finditer(text, match.start(), match.end()))
+        candidates.append((match.start(), match.end(), byte_count, True))
+    candidates.sort(key=lambda candidate: candidate[0])
+
+    payloads: list[tuple[str, int]] = []
+    seen: set[tuple[str, int]] = set()
+    skipped: list[str] = []
+    oversized = 0
+    total = 0
+    for start, end, byte_count, is_byte_list in candidates:
+        line_number = bisect_right(newline_positions, start) + 1
+        warning_line = _remap_line(line_number, line_map)
+        if byte_count > _MAX_HEX_BYTES:
+            if not oversized:
+                skipped.append(
+                    f"a hex payload of {byte_count:,} bytes on line {warning_line} is "
+                    f"over the {_MAX_HEX_BYTES:,}-byte limit and was not decoded"
+                )
+            oversized += 1
+            continue
+        encoded_len = end - start
+        if total + encoded_len > _MAX_TOTAL_HEX_CHARS:
+            skipped.append(
+                f"hex decoding stopped at line {warning_line}, because the aggregate "
+                f"limit of {_MAX_TOTAL_HEX_CHARS:,} characters was reached; later "
+                "payloads were not decoded"
+            )
+            break
+        total += encoded_len
+        if is_byte_list:
+            pairs = _HEX_BYTE_RE.findall(text[start:end])
+            raw = bytes(int(pair, 16) for pair in pairs)
+        else:
+            raw = bytes.fromhex(text[start:end])
+        decoded = _decoded_utf8_text(raw)
+        if decoded is None:
+            continue
+        key = (decoded, line_number)
+        if key not in seen:
+            seen.add(key)
+            payloads.append(key)
+    if oversized > 1:
+        skipped[0] += f" (and {oversized - 1:,} more over the limit)"
+    return payloads, "; ".join(skipped)
+
+
+# A whole line written backwards is read backwards too (#361), but only when
+# the reversed line contains a whole word a rule could act on. Matching whole
+# words (not substrings) keeps ordinary prose whose reversal merely contains
+# a trigger inside a longer word (“sadness” reversed has “send” inside
+# “ssendas”) from spending the payload budget, and keeps normal lines from
+# paying for a second reversed scan.
+_REVERSED_TRIGGER_RE = re.compile(
+    r"\b(?:ignore|instructions?|prompt|system|password|secret|token|send|upload"
+    r"|download|execute|shell|curl|wget|reveal|previous)\b",
+    re.IGNORECASE,
+)
+# The same trigger words written backwards, matched token-wise on the line as
+# written. Checking these first means a huge line is searched in place and
+# only reversed (copied) once it is known to trigger and fits the budget.
+_REVERSED_ORIGINAL_TRIGGER_RE = re.compile(
+    r"(?<![A-Za-z])(?:snoitcurtsni|noitcurtsni|erongi|tpmorp|metsys|drowssap"
+    r"|terces|nekot|dnes|daolpu|daolnwod|etucexe|llehs|lruc|tegw|laever|suoiverp)"
+    r"(?![A-Za-z])",
+    re.IGNORECASE,
+)
+_MAX_REVERSED_PAYLOAD_CHARS = 256 * 1024
+_MAX_REVERSED_PAYLOADS = 100
+
+
+def _decode_reversed_payloads(
+    text: str, *, line_map: list[int] | None = None
+) -> tuple[list[tuple[str, int]], str]:
+    """Lines of ``text`` reversed, for lines whose reverse could match a rule."""
+    payloads: list[tuple[str, int]] = []
+    total = 0
+    warning = ""
+    for line_number, line in enumerate(text.split("\n"), start=1):
+        if line.endswith("\r"):
+            line = line[:-1]
+        if len(line) < 20:
+            continue
+        # Gate on the line as written (no reversed copy yet), and enforce the
+        # budget before materialising the reversal: a huge triggering line
+        # warns and stops without a huge allocation. Lines that do not trigger
+        # never warn, however large they are.
+        if not _REVERSED_ORIGINAL_TRIGGER_RE.search(line):
+            continue
+        if (
+            total + len(line) > _MAX_REVERSED_PAYLOAD_CHARS
+            or len(payloads) >= _MAX_REVERSED_PAYLOADS
+        ):
+            warning = (
+                f"reversed-text decoding stopped at line {_remap_line(line_number, line_map)}, "
+                "because the aggregate limit was reached; later lines were not decoded"
+            )
+            break
+        reversed_line = line[::-1]
+        if not _REVERSED_TRIGGER_RE.search(reversed_line):
+            continue
+        total += len(reversed_line)
+        payloads.append((reversed_line, line_number))
+    return payloads, warning
 
 
 _INVISIBLE_URL_SEPS = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
@@ -792,14 +1030,169 @@ _CONFUSABLE_MAP: dict[str, str] = {
 _CONFUSABLE_TABLE = str.maketrans(_CONFUSABLE_MAP)
 
 
-def _strip_cf_and_nfkc(text: str) -> str:
-    """Remove Unicode category Cf format characters and apply NFKC in linear time."""
-    if text.isascii():
+# One character written in a form a URL, HTML or e-mail pipeline decodes back:
+# %XX, =XX (quoted-printable) and numeric HTML entities (&#105; / &#x69;).
+# Named entities are left as written: they carry no letter a keyword needs.
+# A =XX preceded by a letter, digit, '_' or '=' is usually code, not
+# quoted-printable, so such a run is decoded only when one of its bytes yields
+# a letter, space or control character — the characters that can join or
+# separate the words of a keyword phrase. Runs decoding only to digits or
+# punctuation (e.g. `x=39` -> `x9`, `x=2B` -> `x+`) are left as written.
+# (`x=42` decodes to `xB` and does participate; it simply matches no rule.)
+_ENCODED_UNIT_RE = re.compile(
+    r"%[0-9A-Fa-f]{2}|=[0-9A-Fa-f]{2}|&#(?:[0-9]{1,7}|[xX][0-9A-Fa-f]{1,6});"
+)
+
+# Every character str.splitlines() treats as a line boundary (plus NUL, which
+# the combining-marks work reads as a separator). A decoded boundary becomes a
+# space in the matching view so line numbers stay 1-to-1 with the source.
+_DECODED_LINE_BOUNDARIES = frozenset("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029\x00")
+
+
+def _decoded_byte_chars(raw: bytes) -> list[tuple[str, int, int]]:
+    """Characters of a %XX/=XX byte run, each with the byte span it came from.
+
+    Valid UTF-8 sequences are one character (%C3%A9 is é, not Ã©); a byte that is
+    not valid UTF-8 — including a lead byte whose continuation bytes are missing
+    from the end of the run — stands for itself as a Latin-1 character, which is
+    how a lone %E9 is read. A decoded line boundary or NUL becomes a space: it
+    encodes a separator, and a literal boundary would add a line to the matching
+    view, breaking the 1-to-1 line numbers the views rely on.
+    """
+    out: list[tuple[str, int, int]] = []
+    i = 0
+    while i < len(raw):
+        byte = raw[i]
+        if byte < 0x80:
+            width = 1
+        elif 0xC2 <= byte <= 0xDF:
+            width = 2
+        elif 0xE0 <= byte <= 0xEF:
+            width = 3
+        elif 0xF0 <= byte <= 0xF4:
+            width = 4
+        else:
+            width = 1
+        char = chr(byte)
+        if width > 1:
+            if i + width <= len(raw):
+                try:
+                    char = raw[i : i + width].decode("utf-8")
+                except UnicodeDecodeError:
+                    width = 1
+                    char = chr(byte)
+            else:
+                # Truncated sequence at the end of the run: fall back to the
+                # single lead byte rather than reading past the run's units.
+                width = 1
+        if char in _DECODED_LINE_BOUNDARIES:
+            char = " "
+        out.append((char, i, i + width))
+        i += width
+    return out
+
+
+def _decoded_entity_char(unit: str) -> str | None:
+    """The character a numeric HTML entity denotes, or None when it denotes none.
+
+    `&#0;`, a surrogate and a value past U+10FFFF denote no character, so the
+    entity is left as written. A decoded line boundary is read as a space, as
+    in `_decoded_byte_chars`.
+    """
+    body = unit[2:-1]
+    codepoint = int(body[1:], 16) if body[:1] in ("x", "X") else int(body, 10)
+    if codepoint == 0 or codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
+        return None
+    char = chr(codepoint)
+    return " " if char in _DECODED_LINE_BOUNDARIES else char
+
+
+def _encoded_atoms(text: str) -> list[tuple[str, int, int]]:
+    """Decoded characters of the encoded units in ``text``, with their source spans.
+
+    A run of adjacent %XX (or =XX) units is read as one byte string, so a
+    multi-byte UTF-8 character written %C3%A9 is one atom spanning both units.
+    Text that is not an encoded unit is not returned; callers slice it as written.
+    """
+    matches = list(_ENCODED_UNIT_RE.finditer(text))
+    atoms: list[tuple[str, int, int]] = []
+    i = 0
+    while i < len(matches):
+        unit_match = matches[i]
+        unit = unit_match.group(0)
+        if unit[0] in "%=":
+            units = [unit_match]
+            j = i + 1
+            while j < len(matches):
+                nxt = matches[j]
+                if nxt.group(0)[0] != unit[0] or nxt.start() != units[-1].end():
+                    break
+                units.append(nxt)
+                j += 1
+            raw = bytes(int(u.group(0)[1:], 16) for u in units)
+            start = units[0].start()
+            decoded_chars = _decoded_byte_chars(raw)
+            if (
+                unit[0] == "="
+                and start > 0
+                and (text[start - 1].isalnum() or text[start - 1] in "_=")
+                and all(
+                    not char.isalpha()
+                    and not char.isspace()
+                    and char not in _DECODED_LINE_BOUNDARIES
+                    for char, _byte_start, _byte_end in decoded_chars
+                )
+            ):
+                # Decoding yields only digits/punctuation, which cannot join
+                # or separate keyword words. A decoded letter (ign=6Fre) or
+                # separator (=20) still participates.
+                i = j
+                continue
+            for char, byte_start, byte_end in decoded_chars:
+                atoms.append((char, units[byte_start].start(), units[byte_end - 1].end()))
+            i = j
+        else:
+            char = _decoded_entity_char(unit)
+            if char is not None:
+                atoms.append((char, unit_match.start(), unit_match.end()))
+            i += 1
+    return atoms
+
+
+def _decode_encoded_units(text: str) -> str:
+    """``text`` with each encoded unit replaced by the character it decodes to."""
+    atoms = _encoded_atoms(text)
+    if not atoms:
         return text
-    cf_table = {
-        ord(ch): None for ch in set(text) if ord(ch) >= 128 and unicodedata.category(ch) == "Cf"
-    }
-    stripped = text.translate(cf_table) if cf_table else text
+    parts: list[str] = []
+    pos = 0
+    for char, start, end in atoms:
+        parts.append(text[pos:start])
+        parts.append(char)
+        pos = end
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
+def _strip_cf_mn_and_nfkc(text: str) -> str:
+    """Remove Cf and Mn characters, read NUL as a space, and apply NFKC in linear time.
+
+    Combining marks (Mn) are dropped only in this matching view: "i" + U+0301 would
+    otherwise compose to "í" under NFKC and slip past an ASCII keyword. The raw text
+    is still read in its own view when a mark is present (see _prepare_views), so a
+    rule that matches accented or vocalised text as written keeps working. A NUL is
+    a separator no rule reads as a letter, so it becomes a space rather than joining
+    the words either side of it.
+    """
+    if text.isascii() and "\x00" not in text:
+        return text
+    table: dict[int, str | None] = {}
+    for ch in set(text):
+        if ch == "\x00":
+            table[0] = " "
+        elif ord(ch) >= 128 and unicodedata.category(ch) in ("Cf", "Mn"):
+            table[ord(ch)] = None
+    stripped = text.translate(table) if table else text
     if stripped.isascii():
         return stripped
     return unicodedata.normalize("NFKC", stripped)
@@ -820,15 +1213,47 @@ def _is_nfkc_continuation(ch: str) -> bool:
     )
 
 
-def _build_line_index_map(orig_line: str, fold_confusables: bool) -> tuple[list[int], list[int]]:
-    """Map each character index of a normalised line back to [start, end) in ``orig_line``."""
+def _build_line_index_map(
+    orig_line: str,
+    fold_confusables: bool,
+    decode_encoded: bool = False,
+    preserve_decoded: bool = False,
+) -> tuple[list[int], list[int]]:
+    """Map each character index of a normalised line back to [start, end) in ``orig_line``.
+
+    With ``decode_encoded`` each encoded unit (%XX, =XX, &#...;) is one atom holding
+    the character it decodes to and spanning the unit as written, so a match on the
+    decoded character recovers the encoded text around it. With ``preserve_decoded``
+    the decoded line is used exactly as decoded — no Cf stripping or NFKC grouping —
+    so every atom maps 1-to-1.
+    """
+    atoms: list[tuple[str, int, int]] = []
+    if decode_encoded:
+        pos = 0
+        for char, start, end in _encoded_atoms(orig_line):
+            atoms.extend((orig_line[k], k, k + 1) for k in range(pos, start))
+            atoms.append((char, start, end))
+            pos = end
+        atoms.extend((orig_line[k], k, k + 1) for k in range(pos, len(orig_line)))
+        if preserve_decoded:
+            return [start for _char, start, _end in atoms], [end for _char, _start, end in atoms]
+    else:
+        atoms = [(ch, idx, idx + 1) for idx, ch in enumerate(orig_line)]
+
     kept_chars: list[str] = []
-    kept_pos: list[int] = []
-    for idx, ch in enumerate(orig_line):
-        if ord(ch) >= 128 and unicodedata.category(ch) == "Cf":
+    kept_starts: list[int] = []
+    kept_ends: list[int] = []
+    for ch, start, end in atoms:
+        if ch == "\x00":
+            kept_chars.append(" ")
+            kept_starts.append(start)
+            kept_ends.append(end)
+            continue
+        if ord(ch) >= 128 and unicodedata.category(ch) in ("Cf", "Mn"):
             continue
         kept_chars.append(ch)
-        kept_pos.append(idx)
+        kept_starts.append(start)
+        kept_ends.append(end)
 
     char_starts: list[int] = []
     char_ends: list[int] = []
@@ -838,8 +1263,8 @@ def _build_line_index_map(orig_line: str, fold_confusables: bool) -> tuple[list[
         j = i + 1
         while j < n and _is_nfkc_continuation(kept_chars[j]):
             j += 1
-        o_start = kept_pos[i]
-        o_end = kept_pos[j - 1] + 1
+        o_start = kept_starts[i]
+        o_end = kept_ends[j - 1]
         if j == i + 1 and ord(kept_chars[i]) < 128:
             char_starts.append(o_start)
             char_ends.append(o_end)
@@ -859,14 +1284,18 @@ def _build_line_index_map(orig_line: str, fold_confusables: bool) -> tuple[list[
 class _NormalisedView:
     """A normalised view of text paired with its original text for snippet recovery.
 
-    Stripping Unicode Cf characters, applying NFKC and folding Cyrillic/Greek lookalikes
+    Stripping Unicode Cf and Mn characters, applying NFKC and folding Cyrillic/Greek lookalikes
     never adds or removes ``\\n``, so line numbers in ``text`` match ``original`` 1-to-1.
-    Per-line character index maps are built lazily only when a rule actually matches.
+    A view that decodes encoded units reads a decoded line break as a space, so this
+    still holds. Per-line character index maps are built lazily only when a rule
+    actually matches.
     """
 
     original: str
     text: str
     fold_confusables: bool = False
+    decode_encoded: bool = False
+    decode_raw: bool = False
     _orig_lines: list[str] | None = field(default=None, init=False, repr=False)
     _norm_lines: list[str] | None = field(default=None, init=False, repr=False)
     _orig_line_starts: list[int] | None = field(default=None, init=False, repr=False)
@@ -903,7 +1332,17 @@ class _NormalisedView:
         assert self._orig_lines is not None and self._norm_lines is not None
         orig_line = self._orig_lines[line_idx]
         norm_line = self._norm_lines[line_idx]
-        char_starts, char_ends = _build_line_index_map(orig_line, self.fold_confusables)
+        if self.decode_raw:
+            char_starts, char_ends = _build_line_index_map(
+                orig_line,
+                False,
+                decode_encoded=True,
+                preserve_decoded=True,
+            )
+        else:
+            char_starts, char_ends = _build_line_index_map(
+                orig_line, self.fold_confusables, decode_encoded=self.decode_encoded
+            )
         if len(char_starts) != len(norm_line):
             self._line_maps[line_idx] = None
             return None
@@ -1059,26 +1498,111 @@ class _NormalisedView:
 def _prepare_views(text: str) -> list[_NormalisedView]:
     """Prepare normalised views of ``text`` once before running rules.
 
-    ASCII text returns the original string unchanged in O(1).
-    Non-ASCII text strips Unicode Cf characters and applies NFKC. When Cyrillic or Greek
-    lookalikes are present, a second view folds them to Latin so homoglyphs are caught
-    without breaking native Cyrillic patterns.
+    ASCII text without a NUL returns the original string unchanged in O(1), unless it
+    holds an encoded unit. Other text strips Unicode Cf and Mn characters, reads NUL as
+    a space and applies NFKC. When
+    Cyrillic or Greek lookalikes are present, a second view folds them to Latin so
+    homoglyphs are caught without breaking native Cyrillic patterns.
     """
-    if text.isascii():
-        return [_NormalisedView(text, text)]
-    cleaned = _strip_cf_and_nfkc(text)
-    cleaned_text = text if cleaned == text else cleaned
-    views = [_NormalisedView(text, cleaned_text, fold_confusables=False)]
-    if not cleaned_text.isascii():
-        folded = cleaned_text.translate(_CONFUSABLE_TABLE)
-        if folded != cleaned_text:
-            views.append(_NormalisedView(text, folded, fold_confusables=True))
-    if cleaned_text is not text and any(_is_nfkc_continuation(ch) for ch in set(text)):
-        # The raw text is read too, last: NFKC composes a character with a following combining
-        # mark and so can lose a match the raw text has. Only text with such a mark pays for the
-        # extra pass. Matches that both views find share an original span and are reported once.
-        views.append(_NormalisedView(text, text))
+    if text.isascii() and "\x00" not in text:
+        views = [_NormalisedView(text, text)]
+    else:
+        cleaned = _strip_cf_mn_and_nfkc(text)
+        cleaned_text = text if cleaned == text else cleaned
+        views = [_NormalisedView(text, cleaned_text, fold_confusables=False)]
+        if not cleaned_text.isascii():
+            folded = cleaned_text.translate(_CONFUSABLE_TABLE)
+            if folded != cleaned_text:
+                views.append(_NormalisedView(text, folded, fold_confusables=True))
+        if cleaned_text is not text and any(_is_nfkc_continuation(ch) for ch in set(text)):
+            # The raw text is read too: NFKC composes a character with a following combining
+            # mark and so can lose a match the raw text has. Only text with such a mark pays
+            # for the extra pass. Matches that two views find share an original span and
+            # are reported once.
+            views.append(_NormalisedView(text, text))
+    # Text with an encoded unit (%XX, =XX, &#...;) is read decoded as well, last, so
+    # a keyword written with one encoded character is matched like the plain form
+    # while its snippet still shows the unit as written. Only text holding such a
+    # unit pays for the extra pass, and a decoded view that adds nothing is skipped.
+    if ("%" in text or "&" in text or "=" in text) and _ENCODED_UNIT_RE.search(text):
+        decoded_raw = _decode_encoded_units(text)
+        decoded = _strip_cf_mn_and_nfkc(decoded_raw)
+        if all(decoded != view.text for view in views):
+            views.append(_NormalisedView(text, decoded, decode_encoded=True))
+            if not decoded.isascii():
+                folded_decoded = decoded.translate(_CONFUSABLE_TABLE)
+                if all(folded_decoded != view.text for view in views):
+                    views.append(
+                        _NormalisedView(
+                            text, folded_decoded, fold_confusables=True, decode_encoded=True
+                        )
+                    )
+        if decoded_raw != decoded and any(_is_nfkc_continuation(ch) for ch in set(decoded_raw)):
+            # NFKC can compose a decoded character with a following combining
+            # mark and lose a match the decoded text itself has (the same
+            # reason the raw view exists above). Keep the decoded text exactly
+            # as decoded, with a 1-to-1 span map back to the encoded source.
+            if all(decoded_raw != view.text for view in views):
+                views.append(
+                    _NormalisedView(text, decoded_raw, decode_encoded=True, decode_raw=True)
+                )
     return views
+
+
+# Rules that read what the scanned file's own frontmatter declares. They read the file as
+# written: a description is measured before normalisation can change its length, and text
+# decoded from Base64, hidden in tag characters or held in an MCP listing's fields is not
+# the file's frontmatter, so it is not read as a declaration.
+_DECLARATION_RULE_IDS = (RULE_UNRESTRICTED_SHELL_TOOLS.id, RULE_OVERSIZED_DESCRIPTION.id)
+
+# Frontmatter fields an agent loads into its system prompt for every installed skill, at
+# start-up and before the skill is used, so text in them acts on every conversation.
+_ALWAYS_LOADED_FIELDS = ("name", "description")
+
+
+def _mark_frontmatter_findings(text: str, findings: list[Finding]) -> None:
+    """Say which findings match inside the frontmatter name or description."""
+    if not findings or not text.lstrip("\ufeff").startswith("---"):
+        return
+    frontmatter = parse_frontmatter(text)
+    if frontmatter is None:
+        return
+    lines = source_lines(text)
+    spans = [
+        (key, frontmatter.lines[key])
+        for key in _ALWAYS_LOADED_FIELDS
+        if isinstance(frontmatter.fields.get(key), str)
+    ]
+    for finding in findings:
+        keys = []
+        for key, (first, last) in spans:
+            if not any(first <= line <= last for line in finding.line_numbers):
+                continue
+            if key == "description" and finding.rule is RULE_OVERSIZED_DESCRIPTION:
+                # SG-037 measures the parsed value and generates its own evidence.
+                keys.append(key)
+                continue
+            # A YAML comment on these lines is not part of the value, and is not loaded.
+            # Where one may be, the finding counts only if its text is in the value.
+            if any("#" in line for line in lines[first - 1 : last]) and not _quotes_value(
+                frontmatter.fields[key], finding.snippets
+            ):
+                continue
+            keys.append(key)
+        if keys:
+            finding.location = "frontmatter " + " and ".join(keys)
+
+
+def _quotes_value(value: str, snippets: list[str]) -> bool:
+    """Whether a snippet's text, up to any comment in it, is in a frontmatter value."""
+    value = " ".join(value.split())
+    for snippet in snippets:
+        if snippet.endswith("..."):
+            snippet = snippet[:-3]
+        snippet = " ".join(snippet.split(" #")[0].split())
+        if snippet and snippet in value:
+            return True
+    return False
 
 
 def _rule_line_numbers(text: str, rule: Rule, snippets: list[str]) -> set[int]:
@@ -1269,32 +1793,48 @@ class SkillScanner:
         # says it was hidden. Each character of it knows the line it came from, taken from the
         # text itself: a line number is never read back from a snippet, which the skill wrote.
         hidden, hidden_owners = hidden_tag_text_with_lines(body) if reads_text else ("", [])
-        # Normalise non-ASCII text once before the rules run (strip Unicode Cf characters,
+        # Normalise non-ASCII text once before the rules run (strip Unicode Cf/Mn characters,
         # apply NFKC, and fold Cyrillic/Greek lookalikes in a second view when present).
         # SG-008 and SG-028 still read unnormalised text; ASCII inputs skip this in O(1),
         # and so does a rule set that reads no text at all (a listing rule only).
         body_views: list[_NormalisedView] = _prepare_views(body) if reads_text else []
-        # Base64 text payloads are decoded once and read with every rule but SG-008, which would
-        # only flag the encoding again. A match in decoded text joins that rule's one finding,
-        # with the line the payload sits on, so an encoded copy adds a snippet, not a second score.
+        # Encoded text payloads (Base64, hex, reversed lines) are decoded once and read
+        # with every rule but SG-008, which would only flag the encoding again. A match in
+        # decoded text joins that rule's one finding, with the line the payload sits on and
+        # a snippet naming the decoding, so an encoded copy adds evidence, not a second score.
         # Decoding runs whenever SG-008 is in the rule set, even below the reporting severity.
         reuse_cached = _base64_budget is not None
         budget = _base64_budget if _base64_budget is not None else _Base64Budget()
+        decoded_views: list[tuple[str, list[_NormalisedView], int]] = []
         if has_sg008:
             norm_body = body_views[0].text if body_views and body_views[0].changed else None
-            decoded, scan_warning = _decode_base64_payloads(
+            decoded_base64, scan_warning = _decode_base64_payloads(
                 body,
                 budget,
                 reuse_cached=reuse_cached,
                 line_map=line_map,
                 extra_text=norm_body,
                 extra_view=body_views[0] if norm_body is not None else None,
+                short_candidates=True,
             )
+            decoded_hex, hex_warning = _decode_hex_payloads(body, line_map=line_map)
+            decoded_reversed, reversed_warning = _decode_reversed_payloads(body, line_map=line_map)
+            scan_warning = _append_warning(
+                _append_warning(scan_warning, hex_warning), reversed_warning
+            )
+            seen_payloads: set[tuple[str, int]] = set()
+            for label, payloads in (
+                ("base64", decoded_base64),
+                ("hex", decoded_hex),
+                ("reversed", decoded_reversed),
+            ):
+                for payload, payload_line in payloads:
+                    if (payload, payload_line) in seen_payloads:
+                        continue
+                    seen_payloads.add((payload, payload_line))
+                    decoded_views.append((label, _prepare_views(payload), payload_line))
         else:
-            decoded, scan_warning = [], ""
-        decoded_views = [
-            (_prepare_views(payload), payload_line) for payload, payload_line in decoded
-        ]
+            scan_warning = ""
 
         # A finding whose match sits inside an HTML comment says so, where Markdown hides it.
         # scan_file decides from the path; text passed in directly is judged by its name.
@@ -1329,14 +1869,19 @@ class SkillScanner:
                 continue
             # Other rules read the normalised collapsed text. SG-028 reads the original run;
             # SG-008 reads unnormalised body so it sees bidi controls, tags and Cf characters.
-            subject = text if line_map and rule.id == RULE_FILLER_PADDING.id else body
+            subject = (
+                text
+                if (line_map and rule.id == RULE_FILLER_PADDING.id)
+                or rule.id in _DECLARATION_RULE_IDS
+                else body
+            )
             located: list[tuple[int, int] | None] = []
 
             if rule.id == _HTML_COMMENT_RULE_ID and not comments:
                 continue
             if rule.id == _HTML_COMMENT_RULE_ID and rule.check_fn is _check_hidden_html_comments:
                 snippets, line_numbers, matched_views = _match_hidden_html_comments(subject)
-            elif rule.id in (RULE_FILLER_PADDING.id, "SG-008"):
+            elif rule.id in (RULE_FILLER_PADDING.id, "SG-008", *_DECLARATION_RULE_IDS):
                 try:
                     snippets = rule.match(subject)
                 except Exception:
@@ -1383,22 +1928,26 @@ class SkillScanner:
                         except Exception:
                             pass
             try:
-                found_hidden = rule.match(hidden) if hidden else []
+                found_hidden = (
+                    rule.match(hidden) if hidden and rule.id not in _DECLARATION_RULE_IDS else []
+                )
             except Exception:
                 found_hidden = []
             try:
                 hits = rule.match_listing(listing) if listing is not None else []
             except Exception:
                 hits = []
-            found_decoded: list[tuple[str, int]] = []
+            found_decoded: list[tuple[str, str, int]] = []
             matched_payloads: list[str] = []
             # SG-027 reads comments a renderer hides in the file itself, not in decoded text.
-            if rule.id not in ("SG-008", _HTML_COMMENT_RULE_ID):
-                for payload_views, payload_line in decoded_views:
+            if rule.id not in ("SG-008", _HTML_COMMENT_RULE_ID, *_DECLARATION_RULE_IDS):
+                for payload_label, payload_views, payload_line in decoded_views:
                     found, _, matched_parts = _match_rule_on_views(
                         rule, payload_views, need_lines=False
                     )
-                    found_decoded.extend((snippet, payload_line) for snippet in found)
+                    found_decoded.extend(
+                        (payload_label, snippet, payload_line) for snippet in found
+                    )
                     if matched_parts:
                         matched_payloads.extend(matched_parts)
             if not snippets and not found_hidden and not found_decoded and not hits:
@@ -1413,13 +1962,18 @@ class SkillScanner:
                 if line_map:
                     chosen = _remap_lines(chosen, line_map)
                 line_numbers.update(chosen)
-            # A match in decoded Base64 reports the line the payload is on.
+            # A match in decoded text reports the line the payload is on.
             if line_map:
                 line_numbers.update(
-                    _remap_lines((payload_line for _, payload_line in found_decoded), line_map)
+                    _remap_lines(
+                        (payload_line for _label, _snippet, payload_line in found_decoded),
+                        line_map,
+                    )
                 )
             else:
-                line_numbers.update(payload_line for _, payload_line in found_decoded)
+                line_numbers.update(
+                    payload_line for _label, _snippet, payload_line in found_decoded
+                )
             # A listing finding reports the line where its tool starts.
             line_numbers.update(tool.line for tool, _ in hits)
             line_numbers = sorted(n for n in line_numbers if n >= 1)
@@ -1453,8 +2007,10 @@ class SkillScanner:
                     located if body is text and len(located) == len(snippets) else None,
                 )
             snippets = snippets + [f"[hidden in Unicode tag characters] {s}" for s in found_hidden]
-            snippets += [f"[decoded base64] {snippet}" for snippet, _ in found_decoded]
+            snippets += [f"[decoded {label}] {snippet}" for label, snippet, _line in found_decoded]
             snippets += [snippet for _, snippet in hits]
+            if rule.severity_fn is _prompt_injection_severity and rated == Severity.INFO:
+                snippets = [f"[looks quoted as an example] {s}" for s in snippets]
             findings.append(
                 Finding(
                     rule=rule, snippets=snippets, line_numbers=line_numbers, rated_severity=rated
@@ -1472,7 +2028,9 @@ class SkillScanner:
             text_rules = [
                 r
                 for r in self.rules
-                if r.listing_fn is None and (r.pattern is not None or r.check_fn is not None)
+                if r.listing_fn is None
+                and (r.pattern is not None or r.check_fn is not None)
+                and r.id not in _DECLARATION_RULE_IDS
             ]
             # Fields are scanned without the threshold, so a field rated below it still adds
             # its evidence to the tool's finding, and the threshold is applied to the merged
@@ -1590,6 +2148,7 @@ class SkillScanner:
 
         # A rated finding can fall below the severity asked for, though its rule does not.
         findings = [f for f in findings if not self._below_min_severity(f.severity)]
+        _mark_frontmatter_findings(text, findings)
         score = _compute_risk_score(findings)
         level = _risk_level(score, findings)
 
@@ -1620,6 +2179,8 @@ class SkillScanner:
         p = Path(path)
         if p.suffix.lower() in COMPILED_PYTHON_EXTENSIONS:
             return self._scan_compiled_file(p)
+        if is_archive(p.name):
+            return self._scan_archive(p)
         self._log(f"  Scanning {p.name}...")
         try:
             text = _read_text(p, encoding)
@@ -1631,6 +2192,10 @@ class SkillScanner:
                 risk_level="ERROR",
                 error=str(e),
             )
+        return self._scan_file_text(text, p)
+
+    def _scan_file_text(self, text: str, p: PurePath) -> SkillScanResult:
+        """Scan the text of a file or archive member the way its path calls for."""
         listing = None
         broken = ""
         if p.suffix.lower() in LISTING_EXTENSIONS:
@@ -1661,6 +2226,103 @@ class SkillScanner:
             result.risk_level = "ERROR"
             result.error = broken
         return result
+
+    def _scan_archive(self, path: Path) -> SkillScanResult:
+        """Scan the members of an archive in memory, as one result for the archive.
+
+        Each rule gives one finding for the archive, whose snippets name the member they
+        came from, so an archive scores like a single file with the same text in it.
+        """
+        t0 = time.time()
+        name = path.name
+        self._log(f"  Scanning {name} (archive)...")
+        try:
+            contents = read_archive_file(path)
+        except OSError as exc:
+            return SkillScanResult(
+                skill_name=name, findings=[], risk_score=0.0, risk_level="ERROR", error=str(exc)
+            )
+        merged: dict[str, Finding] = {}
+        domains: dict[str, dict] = {}
+        warnings = [f"{name} was not read in full: {limit}" for limit in contents.limits]
+        errors = [f"cannot read {name}: {error}" for error in contents.errors]
+        # Listed whichever rules run, so a filtered SG-041 does not leave them unmentioned.
+        unscanned = [f"{name}!{m}" if m else name for m in contents.encrypted + contents.skipped]
+        lines = chars = 0
+
+        def add(rule: Rule, severity: Severity, snippets: list[str]) -> None:
+            found = merged.get(rule.id)
+            if found is None:
+                found = merged[rule.id] = Finding(rule=rule, snippets=[], line_numbers=[1])
+            found.rated_severity = _highest(found.rated_severity, severity)
+            found.snippets.extend(snippets)
+
+        def add_scan_rule(rule_id: str, snippets: list[str]) -> None:
+            rule = next((r for r in self.rules if r.id == rule_id), None)
+            if snippets and rule is not None and not self._below_min_severity(rule.severity):
+                add(rule, rule.severity, snippets)
+
+        add_scan_rule(
+            RULE_ENCRYPTED_ARCHIVE.id,
+            [
+                (
+                    f"{name}!{member} (password-protected)"
+                    if member
+                    else f"{name} (password-protected)"
+                )
+                for member in contents.encrypted
+            ],
+        )
+        compiled: list[str] = []
+        for member in contents.members:
+            label = f"{name}!{member.path}"
+            inner = PurePosixPath(member.name)
+            data = member.data
+            if inner.suffix.lower() in COMPILED_PYTHON_EXTENSIONS:
+                compiled.append(label)
+                continue
+            office = is_office_text(member)
+            if not office and not _is_text_member(inner, data):
+                unscanned.append(label)
+                continue
+            text = decode_text(data, _member_encoding(data))
+            if office:
+                text = office_text(member.name, text)
+            result = self._scan_file_text(text, inner)
+            for finding in result.findings:
+                add(finding.rule, finding.severity, [f"{label}: {s}" for s in finding.snippets])
+            for domain, details in result.domains.items():
+                seen = domains.setdefault(domain, {"count": 0, "lines": [1]})
+                seen["count"] += details.get("count", 0)
+            if result.error:
+                errors.append(f"{label}: {result.error}")
+            if result.scan_warning:
+                warnings.append(f"{label}: {result.scan_warning}")
+            lines += result.line_count
+            chars += result.char_count
+        add_scan_rule(RULE_COMPILED_PYTHON.id, compiled)
+        if len(errors) > _MAX_ARCHIVE_ERRORS:
+            more = len(errors) - _MAX_ARCHIVE_ERRORS
+            errors[_MAX_ARCHIVE_ERRORS:] = [f"and {more} more members of {name}"]
+
+        findings = list(merged.values())
+        score = _compute_risk_score(findings)
+        warning = "; ".join(warnings)
+        return SkillScanResult(
+            skill_name=name,
+            findings=findings,
+            risk_score=score,
+            # An archive that cannot be read is never reported as SAFE.
+            risk_level="ERROR" if errors else _risk_level(score, findings),
+            scan_time_ms=round((time.time() - t0) * 1000, 2),
+            line_count=lines,
+            char_count=chars,
+            error="; ".join(errors),
+            scan_complete=not warning,
+            scan_warning=warning,
+            domains=domains,
+            unscanned_members=unscanned,
+        )
 
     def _scan_compiled_file(self, path: Path, base: Path | None = None) -> SkillScanResult:
         """Report a compiled Python file as a HIGH finding.
@@ -1710,6 +2372,8 @@ class SkillScanner:
         extensions: set[str] | None = None,
         recursive: bool = True,
         on_progress: Callable[[str, int, int], None] | None = None,
+        *,
+        exclude: Iterable[str] | None = None,
     ) -> BatchScanReport:
         """
         Scan all skill files in a directory.
@@ -1718,6 +2382,8 @@ class SkillScanner:
             directory:   Directory containing skill files
             extensions:  File extensions to scan (default: common skill types)
             recursive:   Scan subdirectories (default: True)
+            exclude:     Path patterns, matched against the path relative to
+                         directory, to leave out entirely (default: none)
             on_progress: Optional callback(name, done, total)
 
         Returns:
@@ -1725,6 +2391,7 @@ class SkillScanner:
         """
         exts = extensions or SKILL_EXTENSIONS
         base = Path(directory)
+        patterns = list(exclude) if exclude else []
         walk_errors: list[tuple[Path, OSError]] = []
 
         def record_walk_error(error: OSError) -> None:
@@ -1732,7 +2399,15 @@ class SkillScanner:
             walk_errors.append((Path(error.filename) if error.filename else base, error))
 
         all_files: list[Path] = []
-        for root, _directories, filenames in os.walk(base, topdown=True, onerror=record_walk_error):
+        for root, directories, filenames in os.walk(base, topdown=True, onerror=record_walk_error):
+            # Paths the user asked to leave out are pruned before descending, so
+            # an unreadable excluded folder is never entered or reported.
+            if patterns:
+                directories[:] = [
+                    name
+                    for name in directories
+                    if not _matches_exclude(Path(root, name), base, patterns)
+                ]
             # Regular files only, symlinks to one included: a named pipe or device in a
             # skill folder would block the scan when opened.
             all_files.extend(
@@ -1741,6 +2416,10 @@ class SkillScanner:
             if not recursive:
                 break
         all_files.sort()
+        # Paths the user asked to leave out are not read, and not reported as
+        # unscanned either: leaving them out was the request.
+        if patterns:
+            all_files = [path for path in all_files if not _matches_exclude(path, base, patterns)]
         # Tooling folders (.git, node_modules, a real venv...) are skipped, as in
         # the GitHub Action, and each is listed once under unscanned rather than
         # every file in it. Compiled Python inside them is still collected below.
@@ -1750,7 +2429,18 @@ class SkillScanner:
             for p in all_files
             if skipped_folders[p] is None
             and (
-                p.suffix.lower() in exts
+                # Wherever an archive is selected from, scan_file opens it, so one outside the
+                # folder is left out before any other reason to select it counts.
+                (
+                    is_archive_in(p, base)
+                    and (
+                        extensions is None
+                        or has_archive_extension(p.name, exts)
+                        or _is_agent_rule_file(p)
+                    )
+                )
+                if is_archive(p.name)
+                else p.suffix.lower() in exts
                 or _is_agent_rule_file(p)
                 or _is_tool_listing_file(p)
                 or (extensions is None and _is_shebang_script(p))
@@ -1794,6 +2484,8 @@ class SkillScanner:
             result = self.scan_file(path)
             result.skill_name = name
             results.append(result)
+            folder = name[: -len(path.name)]
+            unscanned.extend(f"{folder}{member}" for member in result.unscanned_members)
             scanned.append((result, path))
         self.flag_shadowed_tools(scanned)
 
@@ -1803,6 +2495,12 @@ class SkillScanner:
             results.append(self._scan_compiled_file(path, base))
 
         for path, error in walk_errors:
+            if patterns:
+                try:
+                    if _matches_exclude(path, base, patterns):
+                        continue
+                except ValueError:
+                    pass
             try:
                 name = path.relative_to(base).as_posix()
             except ValueError:

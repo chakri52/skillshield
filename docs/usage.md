@@ -15,6 +15,9 @@ skillshield accept docs/ --reason "..."    # accept the findings in docs/ after 
 skillshield rules                          # list all rules
 skillshield lock ./skills/                 # record a hash of every file in each skill
 skillshield verify ./skills/               # report what changed since the lock
+skillshield lock tools.json -o tools.lock  # record the tools in a saved MCP listing
+skillshield verify tools.json --lock tools.lock
+skillshield verify ./skills/ --rescan      # report new findings in added or changed files
 skillshield lock --folder my-agent/        # lock a folder with no SKILL.md as one unit
 skillshield --version
 ```
@@ -30,6 +33,9 @@ Options for `skillshield scan`:
 | `--ignore-file` | a path | none | Accept the findings listed in this file, such as `.skillshield-ignore`. See [Accepting a reviewed finding](../README.md#accepting-a-reviewed-finding). |
 | `--no-ignore-file` | | off | Do not read any ignore file. |
 | `--show-accepted` | | off | List each accepted finding with its reason. |
+| `--exclude` | a path pattern | none | Skip paths matching the pattern, matched against the path relative to the scanned folder, such as `examples/*`. Repeatable. Skipped paths are not scanned and not listed as unscanned. |
+| `--no-recursive` | | off | Scan only the top folder, not subfolders. |
+| `--ext` | an extension such as `md` | default set | Only scan files with the given extensions, replacing the default set for other files. Repeatable; a leading `.` is optional. Recognised agent rule files, JSONL tool listings recognised from their first 64 KiB during folder selection, and compiled Python are still read, as they are with the default set. With `--installed`, `--ext` is passed to the installed scan; `--exclude` and `--no-recursive` are folder-only options. |
 
 `skillshield check` uses all rules and always shows matched snippets.
 
@@ -37,11 +43,13 @@ Set `NO_COLOR` to any non-empty value, or pass `--no-color` to `scan` or `check`
 
 `skillshield lock` writes `skillshield.lock` (or the path given with `--output`): a SHA-256 hash of every file in each skill, and the risk level each skill had when it was locked. A skill is a directory with a `SKILL.md`. Directories skipped during scanning are left out, except compiled Python, and symbolic links are recorded by their target without being followed. The file has sorted keys and paths relative to itself, so locking the same skills again gives the same bytes and the file diffs cleanly in git.
 
+For a skill with a `SKILL.md` of its own, the lock also records what its frontmatter declares to the agent, under `"declared"`: the `name`, the `description` and the tools in `allowed-tools`, read from the block between the two `---` lines at the top. `allowed-tools` may be written with commas (`Read, Grep`), with spaces (`Bash(git add:*) Read`) or as a YAML list; a space or comma inside parentheses belongs to the tool's filter. A skill with no frontmatter is recorded as `"declared": {}`, so frontmatter added later is compared too.
+
 With `--folder`, `skillshield lock` records the folder you name as one unit, whether or not it holds a `SKILL.md`. Use it for an agent folder that holds only instruction files, such as `CLAUDE.md`, `AGENTS.md` or `CONTEXT.md`. The lock marks the entry `"folder": true`, and `verify` then hashes the whole folder again, so a `SKILL.md` added inside it is reported as an added file, not a new skill. Without the option, a folder with no `SKILL.md` exits 2 and suggests `--folder`, and lock files for skills are unchanged. Each run of `lock` writes the whole lock file, so give a folder its own file with `--output` if you also lock skills.
 
 An [Agent Plugins](https://agent-plugins.org/) plugin, a folder with a `plugin.json` whose `$schema` is the specification's, is locked as one unit: its skills, `mcp.json` and client folders such as `com.example.client/hooks/` share one entry, so `verify` reports a change to any of them, a hook script included. A `plugin.json` with another schema is not a plugin, and its skills are locked one by one as before.
 
-`skillshield verify` hashes the skills again and compares them with `skillshield.lock` (or the path given with `--lock`). For each skill it names the files added, removed or changed (a changed symbolic link points somewhere else) and a change in risk level, then the skills that are new since locking and the locked skills that are missing. Only locked skills under the given path are compared, so verifying one skill does not report the rest as missing. `--format json` prints the same report as JSON with sorted keys:
+`skillshield verify` hashes the skills again and compares them with `skillshield.lock` (or the path given with `--lock`). For each skill it first names what the skill declares that changed: tools added to `allowed-tools`, marked HIGH and counted in the summary because the skill can now run more without asking, tools removed, and a changed name or description with the old and new text. Then it names the files added, removed or changed (a changed symbolic link points somewhere else) and a change in risk level, then the skills that are new since locking and the locked skills that are missing. Only locked skills under the given path are compared, so verifying one skill does not report the rest as missing. `--format json` prints the same report as JSON with sorted keys:
 
 ```json
 {
@@ -52,6 +60,7 @@ An [Agent Plugins](https://agent-plugins.org/) plugin, a folder with a `plugin.j
     "skills/weather": {
       "added": ["scripts/new.py"],
       "changed": ["SKILL.md"],
+      "declared": {"severity": "HIGH", "tools_added": ["Bash"]},
       "removed": [],
       "risk_level": {"current": "HIGH", "locked": "SAFE"}
     }
@@ -60,7 +69,43 @@ An [Agent Plugins](https://agent-plugins.org/) plugin, a folder with a `plugin.j
 }
 ```
 
-`skills` lists only the skills with a change. A skill found under another spelling of its locked path, through a symbolic link or in another case, is reported under the locked path. A newer SkillShield can give a skill another risk level with no file changed, because its rules changed; the text report then names both versions (`locked` is `null` in JSON if the lock does not record one), and running `skillshield lock` again after a review records the new level. The lock hashes raw bytes, so a checkout that rewrites line endings (Git's `core.autocrlf` on Windows) reports text files as changed; lock and verify on the same kind of checkout, or set line endings in `.gitattributes`.
+`skills` lists only the skills with a change, and `declared` appears only when something the skill declares changed: `tools_added` and `tools_removed` list tool names, `name` and `description` give `locked` and `current` (`null` when the field is absent), and `severity` is `HIGH` when a tool was added. A lock written before SkillShield recorded `declared` is compared by its files only; lock again to record it. A skill found under another spelling of its locked path, through a symbolic link or in another case, is reported under the locked path. A newer SkillShield can give a skill another risk level with no file changed, because its rules changed; the text report then names both versions (`locked` is `null` in JSON if the lock does not record one), and running `skillshield lock` again after a review records the new level. The lock hashes raw bytes, so a checkout that rewrites line endings (Git's `core.autocrlf` on Windows) reports text files as changed; lock and verify on the same kind of checkout, or set line endings in `.gitattributes`.
+
+For a [saved MCP tool listing](mcp.md#check-for-changes-after-review), `lock` records the tool names and fingerprints in a separate `tools` map. Pass the next saved listing to `verify` to see which tools were added or removed and whose descriptions or input schemas changed.
+
+### Review new findings
+
+`skillshield lock` also saves a sorted list of finding fingerprints under each
+skill's `findings` key when there are matches. Each fingerprint covers the
+rule, path within the skill and matched text. Moving a match down a few
+lines keeps its fingerprint. An older lock without that key has an empty
+baseline. A changed file in that lock can therefore report an older finding
+as new. Unchanged files are still skipped. After review, run `skillshield lock`
+to record the fingerprints.
+
+```sh
+skillshield verify ./skills/ --rescan --fail-on medium --ignore-file .skillshield-ignore
+```
+
+`--rescan` reads regular files to compare their hashes even if size and
+modification time are unchanged. It then runs the scanner
+only on added and changed files in scope. New skills are scanned too. A
+symlink is compared by its link text. Use a full scan to recheck unchanged
+files with new rules or to check changes behind an unchanged link.
+
+Only findings absent from the lock are reported. As with `scan`, use
+`--ignore-file` to supply a trusted acceptance file explicitly. The JSON
+report contains `skillshield_version` and `new_findings`, with the skill,
+relative file, rule ID, name, severity, fingerprint, up to three matched
+snippets and up to five line numbers per finding. The lock stores only the
+fingerprints of findings. Use `skillshield accept` to create exceptions
+relative to the ignore file, which can have a different base directory
+from the skill. Verification never updates the baseline.
+
+`--fail-on` sets the minimum severity of a **new finding** that causes
+exit 1 (`high` by default, or `critical`, `medium`, `low`, `none`). File
+removals and harmless edits alone exit 0. Read errors still exit 2.
+Omit `--rescan` to keep failing on any change.
 
 `skillshield rules --format json` lists every rule's `id`, `name`, `severity`, `tags`, `description` and `remediation` as a JSON array. `--format text` preserves the default rules listing.
 
@@ -81,6 +126,8 @@ A directory scan reads every file with one of these extensions, in all subdirect
 `.md`, `.mdc`, `.txt`, `.yaml`, `.yml`, `.json`, `.py`, `.js`, `.ts`, `.sh`, `.bash`, `.toml`, `.xml`, `.html`, `.ps1`, `.psm1`, `.bat`, `.cmd`, `.rb`, `.pl`, `.applescript`.
 
 It also reads a file with no extension that starts with `#!`, such as a `scripts/install` script. Only the first 512 bytes are read to decide, and a file holding a NUL byte there is not text. Passing `extensions` turns this off, so you get only the types you asked for.
+
+It opens `.zip`, `.jar`, `.docx`, `.xlsx`, `.pptx`, `.tar`, `.tar.gz` and `.tgz` archives in memory, archives inside them included, and reads the members it would read in a folder. Findings name the member, as in `guide.docx!word/document.xml`, and members it does not read, links and password-protected ones included, are listed in `unscanned` the same way. Of an Office document it reads the text and the outside links, not the formatting. An archive may be up to 50 MB itself, and hold up to 2,000 files, 5 MB unpacked (pictures and other files that are not scanned count too) and 3 levels of nesting; past a limit the scan is reported as incomplete, with a warning, and the members after it are not listed one by one. A link to an archive outside the scanned folder, or outside the skill with `--installed`, is not opened and is listed in `unscanned`; name the archive itself to scan it. An archive that needs a password is flagged (SG-041), and a damaged one, or a zip member that is neither stored nor compressed with deflate, is an error. `skillshield lock` warns when a limit cut a scan short. MCP listings inside an archive are scanned one by one, but not compared with other listings for SG-110. Passing `extensions` turns this off too, unless the archive's extension is in it.
 
 It skips tooling folders: `.git`, `node_modules`, `__pycache__`, `.tox` and `.mypy_cache`, and a `venv` or `.venv` folder that holds a `pyvenv.cfg`. Compiled Python in them is still read (see below).
 
@@ -186,8 +233,9 @@ This text has prompt injection and a URL but no file system access, so SG-011 do
 | `skillshield scan` on a directory | at least one file reaches `--fail-on` (HIGH by default) | the path does not exist, or any file cannot be read | 0 |
 | `skillshield scan --installed` | at least one file reaches `--fail-on` (HIGH by default) | any file or folder cannot be read (missing locations are skipped) | 0 |
 | `skillshield check` | there is at least one finding | | 0 |
-| `skillshield lock` | | the path does not exist, it holds no skills, or a file or directory in a skill cannot be read or scanned | 0 |
-| `skillshield verify` | a file, a skill or a risk level changed since the lock | the lock file is missing, cannot be read, is not valid JSON or has an unsupported `lock_version`; the path does not exist or holds no skills and none are locked under it, or it is inside a locked skill; or a file or directory in a skill cannot be read or scanned | 0 |
+| `skillshield lock` | | the path does not exist, a directory holds no skills, a listing is invalid, or a file or directory in a skill cannot be read or scanned | 0 |
+| `skillshield verify` | a file, a skill, a risk level or an MCP tool changed since the lock | a listing is invalid or the lock file is missing, cannot be read, is not valid JSON or has an unsupported `lock_version`; the path does not exist or holds no skills and none are locked under it, or it is inside a locked skill; or a file or directory in a skill cannot be read or scanned | 0 |
+| `skillshield verify --rescan` | a new finding reaches `--fail-on` | the same errors as `verify`, or an invalid ignore file | 0 |
 
 With the default threshold, a directory scan with only HIGH findings exits 1, the same as a single-file scan. A file that cannot be read gets the level ERROR: on its own it exits 2, so CI does not mistake it for a clean pass. In a directory scan, unreadable files exit 2: they are counted as `Unreadable` (`errors` in JSON) and listed with their error; they do not count as flagged or towards the flag rate. A subfolder the scan cannot open is reported the same way, in directory scans and with `--installed`.
 

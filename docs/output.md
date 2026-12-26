@@ -88,7 +88,7 @@ skillshield scan SKILL.md --format json
 }
 ```
 
-For a directory, the output has `total`, `flagged`, `critical`, `errors`, `flag_rate`, `unscanned` and `results`. `unscanned` lists the files the scan did not open, relative to the scanned directory; it is empty when every file was read. Each entry in `results` has `skill`, `risk_level`, `risk_score` and `findings`. Findings in a directory scan have `id`, `name`, `severity`, `tags`, `description` and up to 3 `snippets`. They do not have `remediation` or `line_numbers`.
+For a directory, the output has `total`, `flagged`, `critical`, `errors`, `flag_rate`, `unscanned` and `results`. `unscanned` lists what the scan did not open, relative to the scanned directory; an empty list alone does not mean everything was read. A file read only in part, such as an archive over a size limit, has a `scan_warning` in its result, and one that could not be read has an `error`, so check those too. An entry with a `!`, such as `skill/a.zip!payload.exe`, is a member of the archive before the `!`, not a file of its own. For a single archive, `unscanned` is there only when a member was not read. Each entry in `results` has `skill`, `risk_level`, `risk_score` and `findings`. Findings in a directory scan have `id`, `name`, `severity`, `tags`, `description` and up to 3 `snippets`. They do not have `remediation` or `line_numbers`.
 
 ```bash
 skillshield scan ./skills/ --format json
@@ -102,7 +102,8 @@ skillshield scan ./skills/ --format json
   "errors": 0,
   "flag_rate": 0.5,
   "unscanned": [
-    "helper.zip"
+    "logo.png",
+    "tools.zip!setup.exe"
   ],
   "results": [
     {
@@ -166,5 +167,5 @@ skillshield scan ./skills/ --format sarif > skillshield.sarif
 
 - CRITICAL and HIGH findings have the level `error`. MEDIUM is `warning`, LOW is `note` and INFO is `none`.
 - Each result has one location per matched line, up to 5. A finding with no line numbers, such as a plain-text SG-011 match, points at line 1. Decoded MCP metadata matches, including SG-011, use the tool’s start line.
-- The rule list in the log always holds all 45 rules.
-- Files the scan did not open are listed in `runs[0].properties.unscanned`. GitHub code scanning reads `runs[].results[]` only, so that field does not appear on the Security tab; read the SARIF file or the CLI JSON to see it.
+- The rule list in the log always holds all 51 rules.
+- What the scan did not open, archive members such as `skill/a.zip!payload.exe` included, is listed in `runs[0].properties.unscanned`. That list can be empty for a scan that is not complete, so check `runs[0].invocations` too: a file read only in part has a `warning` notification there, and a file that could not be read an `error` one. GitHub code scanning reads `runs[].results[]` only, so that field does not appear on the Security tab; read the SARIF file or the CLI JSON to see it.

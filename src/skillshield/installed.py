@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from skillshield.archives import archive_kind, has_archive_extension
 from skillshield.models import BatchScanReport, SkillScanResult, missing_source_note
 from skillshield.rules import _escape_control_characters as shown
 from skillshield.scanner import (
@@ -137,6 +138,8 @@ class _CandidateFile:
     entry_suffix: str
     resolved_path: Path
     is_compiled: bool
+    # How the file is read as an archive, or ""; from the link's own name when it has one.
+    archive: str
     priority: tuple[bool, bool, int, int, int]
 
 
@@ -449,7 +452,11 @@ def _find_skills_subdirs(
                         f"{entry_path} -> {resolved_dir} (symlink outside plugin folder)"
                     )
                     continue
-            if _dir_is_skipped(entry_path):
+            # Discovery still descends into dist/build looking for a skills
+            # root: a plugin may ship one there, and stopping at the folder
+            # name would hide the whole root. Scanning a found root still
+            # skips dist/build below it, like any folder scan.
+            if _dir_is_skipped(entry_path) and entry_path.name not in {"dist", "build"}:
                 continue
             key = (st.st_dev, st.st_ino)
             if key in visited:
@@ -696,7 +703,8 @@ def scan_installed(
     exts = extensions or SKILL_EXTENSIONS
     locations = discover_locations(home=home, cwd=cwd)
 
-    chosen_files: dict[Path, _CandidateFile] = {}
+    # One file is scanned once for each way its names say to read it.
+    chosen_files: dict[tuple[Path, str], _CandidateFile] = {}
     chosen_unscanned: set[Path] = set()
     discovery_errors: list[_DiscoveryError] = []
     skipped_items: list[str] = []
@@ -717,9 +725,9 @@ def scan_installed(
             if is_file:
                 resolved = _resolve_path(loc.path)
                 priority = (False, not loc.path.is_symlink(), loc.scope_rank, 0, -loc_idx)
-                existing = chosen_files.get(resolved)
+                existing = chosen_files.get((resolved, ""))
                 if existing is None or priority > existing.priority:
-                    chosen_files[resolved] = _CandidateFile(
+                    chosen_files[resolved, ""] = _CandidateFile(
                         location_index=loc_idx,
                         location=loc,
                         skill_root=loc.path.parent,
@@ -728,6 +736,7 @@ def scan_installed(
                         entry_suffix=loc.path.suffix.lower(),
                         resolved_path=resolved,
                         is_compiled=False,
+                        archive="",
                         priority=priority,
                     )
             continue
@@ -774,8 +783,26 @@ def scan_installed(
                     entry_ext in COMPILED_PYTHON_EXTENSIONS
                     or resolved_ext in COMPILED_PYTHON_EXTENSIONS
                 )
+                # An archive's extension can be on a link to it, as with compiled Python.
+                archive = ""
+                if not is_compiled and (
+                    exts is SKILL_EXTENSIONS
+                    or has_archive_extension(entry_path.name, exts)
+                    or has_archive_extension(resolved_path.name, exts)
+                    or _is_agent_rule_file(entry_path)
+                    or _is_agent_rule_file(resolved_path)
+                ):
+                    archive = archive_kind(entry_path.name) or archive_kind(resolved_path.name)
+                rel = entry_path.relative_to(skill_root)
+                if archive:
+                    # As with a linked directory, one outside the skill's folder is not opened.
+                    skill_folder = skill_root / rel.parts[0] if len(rel.parts) > 1 else skill_root
+                    if not resolved_path.is_relative_to(_resolve_path(skill_folder)):
+                        chosen_unscanned.add(entry_path)
+                        continue
                 is_scannable = not is_compiled and (
-                    entry_ext in exts
+                    archive
+                    or entry_ext in exts
                     or resolved_ext in exts
                     or _is_agent_rule_file(entry_path)
                     or _is_agent_rule_file(resolved_path)
@@ -787,7 +814,6 @@ def scan_installed(
                     chosen_unscanned.add(resolved_path)
                     continue
 
-                rel = entry_path.relative_to(skill_root)
                 if loc.is_instructions:
                     # Each instruction file stands alone, named by where it lives.
                     skill_name = f"{loc.display}/{rel.as_posix()}"
@@ -800,9 +826,9 @@ def scan_installed(
                     len(skill_root.parts),
                     -loc_idx,
                 )
-                existing = chosen_files.get(resolved_path)
+                existing = chosen_files.get((resolved_path, archive))
                 if existing is None or priority > existing.priority:
-                    chosen_files[resolved_path] = _CandidateFile(
+                    chosen_files[resolved_path, archive] = _CandidateFile(
                         location_index=loc_idx,
                         location=loc,
                         skill_root=skill_root,
@@ -811,13 +837,19 @@ def scan_installed(
                         entry_suffix=entry_ext,
                         resolved_path=resolved_path,
                         is_compiled=is_compiled,
+                        archive=archive,
                         priority=priority,
                     )
 
     # Order deterministically by location order, skill name, and resolved path.
     ordered = sorted(
         chosen_files.values(),
-        key=lambda item: (item.location_index, item.skill_name, str(item.resolved_path)),
+        key=lambda item: (
+            item.location_index,
+            item.skill_name,
+            str(item.resolved_path),
+            item.archive,
+        ),
     )
 
     skills_per_location: dict[int, set[tuple[str, str]]] = {}
@@ -852,6 +884,8 @@ def scan_installed(
                 if item.entry_suffix in COMPILED_PYTHON_EXTENSIONS
                 else item.resolved_path
             )
+        elif item.archive != archive_kind(item.resolved_path.name):
+            scan_target = item.entry_path
         else:
             scan_target = item.resolved_path
         active_scanner._log(
@@ -910,7 +944,12 @@ def scan_installed(
         )
         results.append(result)
 
-    unscanned = sorted(str(p) for p in chosen_unscanned if p not in chosen_files)
+    chosen_paths = {path for path, _ in chosen_files}
+    unscanned = [str(p) for p in chosen_unscanned if p not in chosen_paths]
+    for result in results:
+        folder = Path(result.file_path).parent
+        unscanned.extend(str(folder / member) for member in result.unscanned_members)
+    unscanned.sort()
     skipped = sorted(set(skipped_items))
     metadata: dict[str, object] = {
         "locations": [
@@ -1007,6 +1046,10 @@ def format_installed_text(
                         lines.append(
                             f"      {path} "
                             f"({paint(res.risk_level, res.risk_level)}, score={res.risk_score:.0f})"
+                        )
+                    if not res.scan_complete:
+                        lines.append(
+                            f"        {paint('Scan incomplete:', 'MEDIUM')} {shown(res.scan_warning)}"
                         )
                     for finding in res.findings:
                         sev = finding.severity.value.upper()

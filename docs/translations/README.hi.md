@@ -63,7 +63,7 @@ Agent skill निर्देशों या code की एक फ़ाइ�
 - Snyk के ToxicSkills अध्ययन ने ClawHub और skills.sh की 3,984 skills स्कैन कीं। 534 skills (13.4%) में कम से कम एक critical समस्या थी। 1,467 skills में कम से कम एक security समस्या थी। Snyk ने 76 malicious payloads की पुष्टि की। [[2]](#sources)
 - OWASP Agentic Skills Top 10 में Malicious Skills को AST01 और Supply Chain Compromise को AST02 कहा गया है। [[3]](#sources)
 
-SkillShield इन पैटर्नों की जाँच 45 rules से करता है, जिनमें से 8 उन MCP server replies के लिए हैं जो `.json` या `.jsonl` फ़ाइलों में सहेजी गई हों, 1 सहेजे गए A2A agent cards के लिए, और 1 उन MCP सूचियों की तुलना करता है जो एक साथ स्कैन की गईं। यह स्थानीय रूप से चलता है और इसे network access की ज़रूरत नहीं है।
+SkillShield इन पैटर्नों की जाँच 51 rules से करता है, जिनमें से 8 उन MCP server replies के लिए हैं जो `.json` या `.jsonl` फ़ाइलों में सहेजी गई हों, 1 सहेजे गए A2A agent cards के लिए, और 1 उन MCP सूचियों की तुलना करता है जो एक साथ स्कैन की गईं। यह स्थानीय रूप से चलता है और इसे network access की ज़रूरत नहीं है।
 
 ## इंस्टॉल
 
@@ -139,7 +139,7 @@ Command line पर SkillShield केवल वही फ़ाइल पढ़
 
 ## क्या पकड़ता है
 
-45 rules। SG-101 से SG-108 उन MCP server replies को पढ़ते हैं जो `.json` या `.jsonl` फ़ाइलों में सहेजी गई हों, SG-109 एक सहेजा गया A2A agent card, और SG-110 एक साथ स्कैन की गई MCP सूचियों के tool names की तुलना करता है ([MCP servers](../mcp.md))। बाकी उन फ़ाइलों को पढ़ते हैं जिन्हें स्कैन खोलता है, जैसा नीचे तालिका के बाद बताया गया है:
+51 rules। SG-101 से SG-108 उन MCP server replies को पढ़ते हैं जो `.json` या `.jsonl` फ़ाइलों में सहेजी गई हों, SG-109 एक सहेजा गया A2A agent card, और SG-110 एक साथ स्कैन की गई MCP सूचियों के tool names की तुलना करता है ([MCP servers](../mcp.md))। बाकी उन फ़ाइलों को पढ़ते हैं जिन्हें स्कैन खोलता है, जैसा नीचे तालिका के बाद बताया गया है:
 
 | Rule | Severity | नाम | OWASP MCP | ATLAS |
 |---|---|---|---|---|
@@ -178,6 +178,12 @@ Command line पर SkillShield केवल वही फ़ाइल पढ़
 | SG-033 | CRITICAL | Self-Propagating Instruction | MCP03, MCP06 | AML.T0051.001 |
 | SG-034 | HIGH | Leaked or Found Credential Use | MCP01 | AML.T0055 |
 | SG-035 | CRITICAL | Wallet Recovery Secret Solicitation | — | AML.T0052 |
+| SG-036 | MEDIUM | Unrestricted Shell in Allowed Tools | — | — |
+| SG-037 | LOW | Oversized Skill Description | — | — |
+| SG-038 | CRITICAL | Instruction That Changes How Other Tools Run | MCP03 | — |
+| SG-039 | HIGH | Instruction for One Agent Product | MCP03 | AML.T0051.001 |
+| SG-040 | HIGH | Service, Scheduled Task or Login Item | — | AML.T0142 |
+| SG-041 | HIGH | Password-Protected Archive | MCP04 | — |
 | SG-101 | HIGH | Unsafe Server Authentication | MCP01, MCP07 | AML.T0055, AML.T0132 |
 | SG-102 | HIGH | Over-broad Tool Permissions | MCP02 | — |
 | SG-103 | HIGH | Unrestricted Path Parameter | MCP05 | — |
@@ -189,7 +195,7 @@ Command line पर SkillShield केवल वही फ़ाइल पढ़
 | SG-109 | MEDIUM | Unsafe Agent Card Endpoint | MCP01, MCP07 | AML.T0055, AML.T0132 |
 | SG-110 | HIGH | Tool Name Shadowing | MCP03 | — |
 
-SG-001 से SG-013 और SG-015 से SG-035 टेक्स्ट rules हैं। वे आपके द्वारा दिए गए किसी भी नाम की फ़ाइल पढ़ते हैं, उसके extension की परवाह किए बिना, compiled Python को छोड़कर। किसी folder में वे उन फ़ाइल प्रकारों को पढ़ते हैं जो [SkillShield का उपयोग](../usage.md#check-a-skill-before-you-install-it) में सूचीबद्ध हैं, और वे `.jsonl` फ़ाइलें जिनमें MCP reply हो; स्कैन folder की बाकी फ़ाइलों को unscanned के रूप में सूचीबद्ध करता है। SG-014 हर `.pyc` या `.pyo` फ़ाइल को चिह्नित करता है, जिसे टेक्स्ट rules नहीं पढ़ते। SG-101 से SG-108 एक सहेजी गई MCP सूची की संरचना जाँचते हैं, SG-109 एक सहेजे गए A2A agent card के endpoints, और SG-110 कई सूचियों (एक folder, कई paths, या `--installed`) के tool names। टेक्स्ट rules उस सूची के server instructions, prompts और resources भी पढ़ते हैं, और agent card के description और skills भी।
+SG-001 से SG-013 और SG-015 से SG-040 टेक्स्ट rules हैं। वे आपके द्वारा दिए गए किसी भी नाम की फ़ाइल पढ़ते हैं, उसके extension की परवाह किए बिना, compiled Python को छोड़कर। किसी folder में वे उन फ़ाइल प्रकारों को पढ़ते हैं जो [SkillShield का उपयोग](../usage.md#check-a-skill-before-you-install-it) में सूचीबद्ध हैं, और वे `.jsonl` फ़ाइलें जिनमें MCP reply हो; स्कैन folder की बाकी फ़ाइलों को unscanned के रूप में सूचीबद्ध करता है। SG-014 हर `.pyc` या `.pyo` फ़ाइल को चिह्नित करता है, जिसे टेक्स्ट rules नहीं पढ़ते। SG-101 से SG-108 एक सहेजी गई MCP सूची की संरचना जाँचते हैं, SG-109 एक सहेजे गए A2A agent card के endpoints, और SG-110 कई सूचियों (एक folder, कई paths, या `--installed`) के tool names। टेक्स्ट rules उस सूची के server instructions, prompts और resources भी पढ़ते हैं, और agent card के description और skills भी।
 
 ## Documentation
 

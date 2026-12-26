@@ -62,7 +62,7 @@ skillshield scan skills/
 - Snyk の ToxicSkills 調査では、ClawHub と skills.sh の 3,984 スキルをスキャンしました。534 スキル（13.4%）に少なくとも 1 件の重大な問題があり、1,467 スキルに少なくとも 1 件のセキュリティ問題がありました。Snyk は 76 件の悪意あるペイロードを確認しました。 [[2]](#出典)
 - OWASP Agentic Skills Top 10 では、Malicious Skills を AST01、Supply Chain Compromise を AST02 として挙げています。 [[3]](#出典)
 
-skillshield は 45 個のルールでこうしたパターンを調べます。そのうち 8 個は `.json` または `.jsonl` ファイルとして保存された MCP サーバーの応答向け、1 個は保存された A2A エージェントカード向け、1 個は一緒にスキャンした MCP 一覧同士を比較するものです。ローカルで動作し、ネットワークアクセスは必要ありません。
+skillshield は 51 個のルールでこうしたパターンを調べます。そのうち 8 個は `.json` または `.jsonl` ファイルとして保存された MCP サーバーの応答向け、1 個は保存された A2A エージェントカード向け、1 個は一緒にスキャンした MCP 一覧同士を比較するものです。ローカルで動作し、ネットワークアクセスは必要ありません。
 
 ## インストール
 
@@ -138,7 +138,7 @@ skillshield scan . --ignore-file .skillshield-ignore
 
 ## 検出する内容
 
-全 45 ルールです。SG-101 から SG-108 は `.json` または `.jsonl` ファイルとして保存された MCP サーバーの応答を読み、SG-109 は保存された A2A エージェントカードを読み、SG-110 は一緒にスキャンした MCP 一覧のツール名を比較します（[MCP サーバー](../mcp.md)）。それ以外のルールは、表の下で説明するとおり、スキャンが開くファイルを読みます:
+全 51 ルールです。SG-101 から SG-108 は `.json` または `.jsonl` ファイルとして保存された MCP サーバーの応答を読み、SG-109 は保存された A2A エージェントカードを読み、SG-110 は一緒にスキャンした MCP 一覧のツール名を比較します（[MCP サーバー](../mcp.md)）。それ以外のルールは、表の下で説明するとおり、スキャンが開くファイルを読みます:
 
 | ルール | 重大度 | 名前 | OWASP MCP | ATLAS |
 |---|---|---|---|---|
@@ -177,6 +177,12 @@ skillshield scan . --ignore-file .skillshield-ignore
 | SG-033 | CRITICAL | Self-Propagating Instruction | MCP03, MCP06 | AML.T0051.001 |
 | SG-034 | HIGH | Leaked or Found Credential Use | MCP01 | AML.T0055 |
 | SG-035 | CRITICAL | Wallet Recovery Secret Solicitation | — | AML.T0052 |
+| SG-036 | MEDIUM | Unrestricted Shell in Allowed Tools | — | — |
+| SG-037 | LOW | Oversized Skill Description | — | — |
+| SG-038 | CRITICAL | Instruction That Changes How Other Tools Run | MCP03 | — |
+| SG-039 | HIGH | Instruction for One Agent Product | MCP03 | AML.T0051.001 |
+| SG-040 | HIGH | Service, Scheduled Task or Login Item | — | AML.T0142 |
+| SG-041 | HIGH | Password-Protected Archive | MCP04 | — |
 | SG-101 | HIGH | Unsafe Server Authentication | MCP01, MCP07 | AML.T0055, AML.T0132 |
 | SG-102 | HIGH | Over-broad Tool Permissions | MCP02 | — |
 | SG-103 | HIGH | Unrestricted Path Parameter | MCP05 | — |
@@ -190,7 +196,7 @@ skillshield scan . --ignore-file .skillshield-ignore
 
 ルール名は `skillshield rules` コマンドが表示するとおり、英語のままにしています。
 
-SG-001 から SG-013、SG-015 から SG-035 はテキストルールです。コンパイル済みの Python を除き、拡張子に関係なく、指定したファイルをすべて読みます。フォルダでは、[SkillShield の使い方](../usage.md#check-a-skill-before-you-install-it)に挙げられたファイルの種類と、MCP の応答が入った `.jsonl` ファイルを読み、フォルダ内のそれ以外のファイルはスキャンしていないファイルとして一覧に表示します。SG-014 はテキストルールが読まない `.pyc` や `.pyo` ファイルを 1 つずつ検出します。SG-101 から SG-108 は保存された MCP 一覧の構造を、SG-109 は保存された A2A エージェントカードのエンドポイントを、SG-110 は一緒にスキャンした複数の一覧（フォルダ 1 つ、複数パスの指定、または `--installed`）のツール名を確認します。テキストルールは、その一覧に含まれるサーバーの指示、プロンプト、リソースと、エージェントカードの説明とスキルも読みます。
+SG-001 から SG-013、SG-015 から SG-040 はテキストルールです。コンパイル済みの Python を除き、拡張子に関係なく、指定したファイルをすべて読みます。フォルダでは、[SkillShield の使い方](../usage.md#check-a-skill-before-you-install-it)に挙げられたファイルの種類と、MCP の応答が入った `.jsonl` ファイルを読み、フォルダ内のそれ以外のファイルはスキャンしていないファイルとして一覧に表示します。SG-014 はテキストルールが読まない `.pyc` や `.pyo` ファイルを 1 つずつ検出します。SG-101 から SG-108 は保存された MCP 一覧の構造を、SG-109 は保存された A2A エージェントカードのエンドポイントを、SG-110 は一緒にスキャンした複数の一覧（フォルダ 1 つ、複数パスの指定、または `--installed`）のツール名を確認します。テキストルールは、その一覧に含まれるサーバーの指示、プロンプト、リソースと、エージェントカードの説明とスキルも読みます。
 
 ## ドキュメント
 

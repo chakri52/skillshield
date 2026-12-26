@@ -19,7 +19,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -328,20 +328,68 @@ def load_corpus(path: Path = CORPUS_FILE) -> list[dict]:
             if len(commit) != 40 or not set(commit) <= _HEX:
                 raise ValueError(f"{entry.get('repo')}: pin a full 40-character commit")
         if not str(entry.get("rationale", "")).strip():
-            raise ValueError(f"{entry.get('repo') or entry.get('path')}: say why it is safe")
+            raise ValueError(f"{entry.get('repo') or entry.get('path')}: provide corpus provenance")
     return entries
 
 
-def load_reviews(path: Path = REVIEWS_FILE) -> dict[str, dict[tuple[str, str], Review]]:
-    """Verdicts on findings, keyed by skill and then by (file, rule). Missing file: none."""
+# The report's existing files mapping is the independent assessment's content identity.
+SkillLabel = tuple[Label, str, dict[str, str]]
+
+
+def _read_assessments(path: Path) -> dict:
     if not path.is_file():
         return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _parse_reviews(data: dict) -> dict[str, dict[tuple[str, str], Review]]:
     reviews: dict[str, dict[tuple[str, str], Review]] = {}
     for item in data.get("reviews", []):
         key = (item["path"], item["rule_id"])
         reviews.setdefault(item["skill_id"], {})[key] = Review(item["verdict"], item["rationale"])
     return reviews
+
+
+def _parse_skill_labels(data: dict) -> dict[str, SkillLabel]:
+    labels = {}
+    for item in data.get("skill_labels", []):
+        skill_id, label, rationale = item["skill_id"], item["label"], item["rationale"]
+        files = item.get("files", {})
+        if (
+            not skill_id.strip()
+            or skill_id in labels
+            or label not in ("negative", "risk", "uncertain")
+            or not rationale.strip()
+            or not isinstance(files, dict)
+            or any(
+                not path
+                or not isinstance(digest, str)
+                or len(digest) != 64
+                or not set(digest) <= _HEX
+                for path, digest in files.items()
+            )
+        ):
+            raise ValueError("Invalid or duplicate independent skill assessment")
+        labels[skill_id] = (label, rationale, files)
+    return labels
+
+
+def load_assessments(
+    path: Path = REVIEWS_FILE,
+) -> tuple[dict[str, dict[tuple[str, str], Review]], dict[str, SkillLabel]]:
+    """Read both assessment components from one saved document snapshot."""
+    data = _read_assessments(path)
+    return _parse_reviews(data), _parse_skill_labels(data)
+
+
+def load_reviews(path: Path = REVIEWS_FILE) -> dict[str, dict[tuple[str, str], Review]]:
+    """Load verdicts only. Use load_assessments when both components are needed."""
+    return _parse_reviews(_read_assessments(path))
+
+
+def load_skill_labels(path: Path = REVIEWS_FILE) -> dict[str, SkillLabel]:
+    """Load labels only. Use load_assessments when both components are needed."""
+    return _parse_skill_labels(_read_assessments(path))
 
 
 def fetch(entry: dict, cache: Path) -> Path:
@@ -390,14 +438,16 @@ def run_corpus(
     entries: list[dict],
     cache: Path,
     reviews: dict[str, dict[tuple[str, str], Review]] | None = None,
+    skill_labels: dict[str, SkillLabel] | None = None,
 ) -> dict:
-    """Scan every skill in every repository and summarise the observations.
+    """Scan every skill without inferring negative ground truth from its publisher.
 
-    Each repository is published by a team that maintains it, so its skills are
-    labelled negative (safe). A skill the core cannot inventory (a link, a nested
-    skill, or more files than it reads) is kept as excluded with the reason.
+    A valid finding makes the observation a risk, even if a prior independent
+    assessment was negative. It never removes scan evidence.
+    Inventory exclusions keep their existing meaning.
     """
     reviews = reviews or {}
+    skill_labels = skill_labels or {}
     rows: list[Observation] = []
     for entry in entries:
         root = fetch(entry, cache)
@@ -405,21 +455,29 @@ def run_corpus(
         for skill in skill_dirs(root):
             relative = skill.relative_to(root).as_posix()
             skill_id = f"{name}/{relative}" if relative != "." else name
+            label = "uncertain"
+            rationale = f"Publisher provenance only: {entry['rationale']}"
+            assessment = skill_labels.get(skill_id)
             try:
-                rows.append(
-                    scan_skill(
-                        skill,
-                        skill_id,
-                        "negative",
-                        entry["rationale"],
-                        reviews.get(skill_id, {}),
-                    )
+                observation = scan_skill(
+                    skill, skill_id, "uncertain", rationale, reviews.get(skill_id, {})
                 )
             except ValueError as exc:
-                rows.append(
-                    Observation(skill_id, "negative", entry["rationale"], excluded=str(exc))
-                )
+                observation = Observation(skill_id, label, rationale, excluded=str(exc))
+            else:
+                if assessment is not None:
+                    assessed_label, assessed_rationale, assessed_files = assessment
+                    if assessed_files and assessed_files == dict(observation.files):
+                        label, rationale = assessed_label, assessed_rationale
+                    else:
+                        rationale += " Independent assessment missing matching file inventory."
+                if any(alert.review.verdict == "valid" for alert in observation.alerts):
+                    label = "risk"
+                    rationale += " At least one finding was adjudicated valid."
+                observation = replace(observation, label=label, rationale=rationale)
+            rows.append(observation)
     report = summarize(rows)
+    report["scope"] = "fixed corpus; observed static findings; no population inference"
     report["corpus"] = [
         {key: entry[key] for key in ("repo", "commit", "path") if key in entry} for entry in entries
     ]
@@ -474,7 +532,13 @@ def main(argv: list[str] | None = None) -> int:
 
     with tempfile.TemporaryDirectory() as scratch:
         cache = args.cache or Path(scratch)
-        report = run_corpus(load_corpus(args.corpus), cache, load_reviews(args.reviews))
+        reviews, skill_labels = load_assessments(args.reviews)
+        report = run_corpus(
+            load_corpus(args.corpus),
+            cache,
+            reviews,
+            skill_labels,
+        )
     if args.out:
         args.out.write_bytes(normalized_bytes(report))
     summary = markdown(report, args.date or date.today().isoformat())

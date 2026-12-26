@@ -695,10 +695,34 @@ def _shown(name: str) -> str:
     return name if name.isprintable() else repr(name)
 
 
+def _print_declared(declared: dict) -> None:
+    """What a skill declares that changed: its tools first, as they matter most."""
+    if declared.get("tools_added"):
+        tools = ", ".join(_shown(tool) for tool in declared["tools_added"])
+        print(f"  tools added    {tools}  (HIGH)")
+    if declared.get("tools_removed"):
+        tools = ", ".join(_shown(tool) for tool in declared["tools_removed"])
+        print(f"  tools removed  {tools}")
+    for key in ("name", "description"):
+        if key in declared:
+            change = declared[key]
+            old, new = (
+                "(none)" if value is None else _shown(value)
+                for value in (change["locked"], change["current"])
+            )
+            print(f"  {key} changed")
+            print(f"    locked:  {old}")
+            print(f"    current: {new}")
+
+
 def _print_verify(report: dict, lock_file: str) -> None:
     risk_changed = False
+    tools_added = 0
     for key, changes in report["skills"].items():
         print(_shown(key))
+        declared = changes.get("declared") or {}
+        _print_declared(declared)
+        tools_added += bool(declared.get("tools_added"))
         for kind in ("added", "removed", "changed"):
             for name in changes[kind]:
                 print(f"  {kind:<8} {_shown(name)}")
@@ -721,9 +745,10 @@ def _print_verify(report: dict, lock_file: str) -> None:
             f"{versions['current']}; new or changed rules can change a risk level."
         )
     if report["changed"]:
+        tools = f"; HIGH: {tools_added} skill(s) added allowed tools" if tools_added else ""
         print(
             f"\nChanged since {_shown(lock_file)}: {len(report['skills'])} skill(s) changed, "
-            f"{len(report['new_skills'])} new, {len(report['missing_skills'])} missing"
+            f"{len(report['new_skills'])} new, {len(report['missing_skills'])} missing{tools}"
         )
     else:
         print(f"No changes since {_shown(lock_file)}")

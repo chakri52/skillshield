@@ -19,6 +19,13 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - Frontmatter reading drops only the one carriage return of a CRLF line ending, so repeated trailing carriage returns in a block scalar stay line breaks and SG-037 measures the description at the 1,024 boundary for direct text input (#56, by @emreocell)
 - Frontmatter flow lists that continue on indented or unindented lines are read instead of dropped, so SG-036 sees `allowed-tools: [Bash,\n  Read]`; an unclosed list no longer swallows the next field; a flow list may have comment lines inside, a double-quoted item may end a line with a backslash, and a quoted item keeps a continuation line that starts with # and the spaces or carriage returns at a line end; a file framed with lone carriage returns is read; and a plain description keeps repeated line breaks as YAML folds them, so SG-037 measures it at the 1,024 boundary; an unclosed quote no longer swallows a following `allowed-tools: ["Bash"]` field (#56, by @emreocell)
 - Frontmatter reading now keeps a quoted `- item` that continues on an indented line as one item, so `allowed-tools: Bash` is seen in such a list; reads a flow list that opens on the line below its key and closes unindented; no longer lets a later field's quote that only looks closed swallow the field after an unclosed list; numbers the lines of a file framed with CRs alone, so SG-036 and the name or description location point at the right line; counts a trailing no-break space as a character of a plain scalar, so SG-037 measures the description at the 1,024 boundary; and SG-036 no longer cites a line from the middle of a quoted item as the grant (#56, by @emreocell)
+### Added
+
+- `skillshield lock` records what each skill's `SKILL.md` frontmatter declares, its `name`, `description` and `allowed-tools`, under `"declared"`, and `skillshield verify` reports a tool added (HIGH, counted in the summary), a tool removed, and a changed name or description with the old and new text, before the file changes. The frontmatter is read with the standard library only. A skill with no frontmatter is recorded as `"declared": {}` and still locks and verifies, and a lock written before this change is compared by its files only (#176, by @emreocell).
+
+### Fixed
+
+- A quoted frontmatter scalar that starts on the line below its key now keeps continuation lines that begin with `#`, so the declared `description` is read instead of dropped (#176, by @emreocell).
 
 ## [1.5.0] - 2026-12-13
 

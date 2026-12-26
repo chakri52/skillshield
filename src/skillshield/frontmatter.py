@@ -134,6 +134,29 @@ def _scalar(value: str) -> str | None:
     return _strip_comment(value)
 
 
+def _closing_line(lines: list[str], first: int) -> int | None:
+    """Index of the line holding the closing quote of the scalar opening on lines[first].
+
+    One pass over the characters; None if the quote never closes.
+    """
+    quote = lines[first].lstrip(" \t")[0]
+    for number in range(first, len(lines)):
+        text = lines[number].lstrip(" \t")
+        position = 1 if number == first else 0
+        while position < len(text):
+            char = text[position]
+            if quote == '"' and char == "\\":
+                position += 2
+                continue
+            if char == quote:
+                if quote == "'" and text[position + 1 : position + 2] == "'":
+                    position += 2
+                    continue
+                return number
+            position += 1
+    return None
+
+
 def _fold_quoted_scalar(lines: list[str]) -> str | None:
     # A CR, alone or left at the end of a line, is a line break in YAML like a line feed.
     lines = [part for line in lines for part in line.split("\r")]
@@ -735,6 +758,16 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
                         break
                     if not _blank(nested[number]) and not nested_scan.feed(nested[number]):
                         closed_at = number + 1
+        # A quoted scalar may also start on the first value line below its key. Then a #
+        # line up to its closing quote is text, and only lines after that can be comments.
+        keep_through = -1
+        if not block and not raw:
+            opening = next(
+                (n for n, e in enumerate(nested) if not _blank(e) and not _is_comment(e)), None
+            )
+            if opening is not None and nested[opening].lstrip(" \t")[:1] in ("'", '"'):
+                close = _closing_line(nested, opening)
+                keep_through = len(nested) - 1 if close is None else close
         trailing: list[str] = []
         while nested and (
             (not nested[-1].strip(" \t") if block else _blank(nested[-1]))
@@ -744,6 +777,7 @@ def parse_frontmatter(text: str) -> Frontmatter | None:
                 and _is_comment(nested[-1])
                 # A line that looks like a comment but closes the list sits inside a quote.
                 and len(nested) != closed_at
+                and len(nested) - 1 > keep_through
             )
         ):
             # Spaces past a block scalar's indentation are text, not a blank line.

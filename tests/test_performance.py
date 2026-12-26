@@ -1,4 +1,4 @@
-"""Performance budget tests for all detection rules in ALL_RULES."""
+"""Performance budget tests for detection rules and frontmatter parsing."""
 
 import time
 
@@ -134,3 +134,14 @@ def test_one_unclosed_item_quote_with_far_junk_closing_then_neighbour_stays_fast
     assert tools.count("Read") == 5000
     assert "Grep" in tools
     assert elapsed < 2, elapsed
+
+
+def test_flow_list_with_many_apostrophes_stays_fast():
+    tool = "Read" + "'" * 40_000
+    payload = f"---\nallowed-tools: [{tool}]\n---\n"
+    start = time.perf_counter()
+    frontmatter = parse_frontmatter(payload)
+    elapsed = time.perf_counter() - start
+    assert elapsed < BUDGET_SECONDS, elapsed
+    assert frontmatter is not None
+    assert frontmatter.fields["allowed-tools"] == [tool]

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from skillshield import __version__
 from skillshield.ci import _is_scanned, highest_level
+from skillshield.frontmatter import declared_tools, parse_frontmatter
 from skillshield.scanner import COMPILED_PYTHON_EXTENSIONS, SkillScanner, _dir_is_skipped
 
 LOCK_VERSION = 1
@@ -100,6 +101,43 @@ def _hash_file(path: Path) -> str:
     return f"sha256:{digest.hexdigest()}"
 
 
+# The frontmatter fields lock records, as the skill declares them to the agent.
+_DECLARED_TEXT_FIELDS = ("name", "description")
+_DECLARED_TOOLS_FIELD = "allowed-tools"
+
+
+def read_declared(skill: Path) -> dict | None:
+    """The name, description and allowed tools a skill's SKILL.md declares.
+
+    An agent loads the name and description of every installed skill, and the allowed
+    tools are what it may run without asking, so a change to any of them matters more
+    than an edited sentence. Returns None when the directory has no SKILL.md of its
+    own, and an empty dict when it has one with no frontmatter, or none of these fields.
+    Raises OSError when the SKILL.md is there but cannot be read.
+    """
+    path = skill / SKILL_FILE
+    try:
+        # stat, not lstat: a linked SKILL.md is read as scan reads it, but a FIFO is not.
+        if not _has_skill_file(skill) or not stat.S_ISREG(path.stat().st_mode):
+            return None
+    except OSError:
+        return None
+    # A SKILL.md that is there but cannot be read fails, as hashing it would: an entry
+    # written without "declared" would be compared as a legacy lock from then on.
+    text = path.read_bytes().decode("utf-8", errors="replace")
+    frontmatter = parse_frontmatter(text)
+    if frontmatter is None:
+        return {}
+    declared: dict = {}
+    for key in _DECLARED_TEXT_FIELDS:
+        value = frontmatter.fields.get(key)
+        if isinstance(value, str):
+            declared[key] = value
+    if _DECLARED_TOOLS_FIELD in frontmatter.fields:
+        declared[_DECLARED_TOOLS_FIELD] = declared_tools(frontmatter.fields[_DECLARED_TOOLS_FIELD])
+    return declared
+
+
 def lock_skill(
     skill: Path,
     scanner: SkillScanner,
@@ -172,6 +210,9 @@ def lock_skill(
     entry: dict = {"files": dict(sorted(files.items())), "risk_level": highest_level(results)}
     if domains:
         entry["domains"] = domains
+    declared = read_declared(skill)
+    if declared is not None:
+        entry["declared"] = declared
     return entry
 
 
@@ -215,6 +256,15 @@ def build_lock(
     }
 
 
+def _is_declared(declared: object) -> bool:
+    return (
+        isinstance(declared, dict)
+        and all(isinstance(declared.get(key, ""), str) for key in _DECLARED_TEXT_FIELDS)
+        and isinstance(declared.get(_DECLARED_TOOLS_FIELD, []), list)
+        and all(isinstance(tool, str) for tool in declared.get(_DECLARED_TOOLS_FIELD, []))
+    )
+
+
 def _is_skill_entry(entry: object) -> bool:
     return (
         isinstance(entry, dict)
@@ -231,6 +281,7 @@ def _is_skill_entry(entry: object) -> bool:
                 and all(isinstance(domain, str) for domain in entry["domains"])
             )
         )
+        and ("declared" not in entry or _is_declared(entry["declared"]))
     )
 
 
@@ -326,6 +377,32 @@ def write_lock(lock: dict, lock_file: Path) -> None:
         raise
 
 
+def _compare_declared(locked: dict, current: dict) -> dict:
+    """What changed in the name, description and allowed tools a skill declares.
+
+    A lock written before SkillShield recorded them has no "declared" entry, and is
+    not compared, so upgrading does not report every skill's tools as added.
+    """
+    if "declared" not in locked:
+        return {}
+    old, new = locked["declared"], current.get("declared") or {}
+    changes: dict = {}
+    old_tools = old.get(_DECLARED_TOOLS_FIELD, [])
+    new_tools = new.get(_DECLARED_TOOLS_FIELD, [])
+    added = sorted(set(new_tools) - set(old_tools))
+    removed = sorted(set(old_tools) - set(new_tools))
+    if added:
+        # A skill that can now run more without asking stands out in the summary.
+        changes["tools_added"] = added
+        changes["severity"] = "HIGH"
+    if removed:
+        changes["tools_removed"] = removed
+    for key in _DECLARED_TEXT_FIELDS:
+        if old.get(key) != new.get(key):
+            changes[key] = {"locked": old.get(key), "current": new.get(key)}
+    return changes
+
+
 def _compare_skill(locked: dict, current: dict) -> dict | None:
     old, new = locked["files"], current["files"]
     changes = {
@@ -334,8 +411,15 @@ def _compare_skill(locked: dict, current: dict) -> dict | None:
         "changed": sorted(name for name in old.keys() & new.keys() if old[name] != new[name]),
         "risk_level": {"locked": locked["risk_level"], "current": current["risk_level"]},
     }
+    declared = _compare_declared(locked, current)
+    if declared:
+        changes["declared"] = declared
     unchanged = locked["risk_level"] == current["risk_level"]
-    if unchanged and not (changes["added"] or changes["removed"] or changes["changed"]):
+    if (
+        unchanged
+        and not declared
+        and not (changes["added"] or changes["removed"] or changes["changed"])
+    ):
         return None
     return changes
 

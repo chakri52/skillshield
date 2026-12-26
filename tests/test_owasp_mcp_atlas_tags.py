@@ -95,6 +95,7 @@ MAPPING = {
     "SG-038": ({"owasp-mcp03"}, set()),
     "SG-039": ({"owasp-mcp03"}, {"atlas-aml.t0051.001"}),
     "SG-040": (set(), {"atlas-aml.t0142"}),
+    "SG-041": ({"owasp-mcp04"}, set()),
     "SG-110": ({"owasp-mcp03"}, set()),
 }
 

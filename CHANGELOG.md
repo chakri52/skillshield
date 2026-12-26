@@ -56,6 +56,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Added
 
 - SG-040, Service, Scheduled Task or Login Item (HIGH): flags a skill that installs a systemd unit, a cron job, a macOS launch agent, a Windows scheduled task, a `Run` registry key, a file in the Startup folder or a line in a shell startup file, as a command, a file write or an instruction in words. Text that explains these, and commands that list or remove them, are not flagged (#48, by @fazal-bhinder).
+### Added
+
+- Archives are opened and their text is scanned: `.zip`, `.jar`, `.docx`, `.xlsx`, `.pptx`, `.tar`, `.tar.gz` and `.tgz`, and archives inside them. Findings name the member, as in `guide.docx!word/document.xml`, and members that are not read are listed as unscanned, as are links to an archive outside the scanned folder. SG-041, Password-Protected Archive (HIGH), flags one that needs a password. An archive of up to 50 MB is read in memory, up to 2,000 files, 5 MB unpacked and 3 levels deep, and past a limit the scan is reported as incomplete, without listing the members it left out. An incomplete scan is now also shown by `--installed` and in SARIF. A damaged archive is now an error, so a scan that listed it as unscanned exits 2, and `skillshield lock` refuses it. So is a zip member that is neither stored nor compressed with deflate. `skillshield lock` warns when a limit cut a scan short (#41, by @arjun-k047).
 
 ## [1.5.0] - 2026-12-13
 

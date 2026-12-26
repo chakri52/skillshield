@@ -32,6 +32,7 @@ import re
 import sys
 from pathlib import Path
 
+from skillshield.archives import archive_kind, is_archive, is_archive_in
 from skillshield.models import BatchScanReport, SkillScanResult, missing_source_note
 from skillshield.rules import Severity, _escape_control_characters
 from skillshield.sarif import report_to_sarif
@@ -86,9 +87,11 @@ def _display_path(path: Path, workspace: Path) -> str:
         return absolute.as_posix()
 
 
-def _scan_identity(path: Path) -> tuple[Path, bool]:
+def _scan_identity(path: Path) -> tuple[Path, str]:
     """Identity for deduplication: resolved target plus how the file is scanned."""
-    return (_normalised(path), path.suffix.lower() in COMPILED_PYTHON_EXTENSIONS)
+    if path.suffix.lower() in COMPILED_PYTHON_EXTENSIONS:
+        return (_normalised(path), "compiled")
+    return (_normalised(path), archive_kind(path.name))
 
 
 def _is_scanned(path: Path, root: Path) -> bool:
@@ -105,6 +108,8 @@ def _is_scanned(path: Path, root: Path) -> bool:
         current = current / part
         if _dir_is_skipped(current):
             return False
+    if is_archive(path.name):
+        return is_archive_in(path, root)
     return (
         suffix in SKILL_EXTENSIONS
         or _is_agent_rule_file(path)
@@ -122,8 +127,9 @@ def _scan_paths(
     missing: list[str] = []
     skipped: list[tuple[Path, str]] = []
     walk_error_displays: list[str] = []
+    unscanned_members: list[str] = []
     reported_walk_errors: set[Path] = set()
-    scanned: set[tuple[Path, bool]] = set()
+    scanned: set[tuple[Path, str]] = set()
     for raw in paths:
         p = Path(raw)
         if not p.is_absolute():
@@ -198,8 +204,11 @@ def _scan_paths(
             # Name the file as it was submitted, not by the target of a symlink.
             display = p / f.relative_to(key) if directory else f
             result.skill_name = _display_path(display, workspace)
+            folder = result.skill_name[: -len(f.name)]
+            unscanned_members.extend(f"{folder}{member}" for member in result.unscanned_members)
             results.append(result)
     unscanned = [display for f, display in skipped if _scan_identity(f) not in scanned]
+    unscanned.extend(unscanned_members)
     unscanned.extend(walk_error_displays)
     return results, missing, list(dict.fromkeys(unscanned))
 
@@ -331,13 +340,15 @@ def summary_markdown(
             lines.append(f"| ... and {omitted_flagged} more, not listed here | | | |")
         lines.append("")
     for r in errors[:MAX_ERRORS_LISTED]:
-        lines.append(f"- Could not read {_md_code(r.skill_name)}: {r.error}")
+        lines.append(f"- Could not read {_md_code(r.skill_name)}: {_md_code(r.error)}")
     omitted_errors = len(errors) - MAX_ERRORS_LISTED
     if omitted_errors > 0:
         lines.append(f"- ... and {omitted_errors} more, not listed here")
     incomplete = [r for r in results if not r.scan_complete]
     for r in incomplete[:MAX_ERRORS_LISTED]:
-        lines.append(f"- Scan of {_md_code(r.skill_name)} is incomplete: {r.scan_warning}")
+        lines.append(
+            f"- Scan of {_md_code(r.skill_name)} is incomplete: {_md_code(r.scan_warning)}"
+        )
     if len(incomplete) > MAX_ERRORS_LISTED:
         lines.append(f"- ... and {len(incomplete) - MAX_ERRORS_LISTED} more, not listed here")
     for m in missing[:MAX_ERRORS_LISTED]:

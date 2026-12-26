@@ -60,7 +60,7 @@ An agent skill is a file of instructions or code that an AI agent loads and foll
 - Snyk's ToxicSkills study scanned 3,984 skills from ClawHub and skills.sh. 534 skills (13.4%) had at least one critical issue. 1,467 skills had at least one security issue. Snyk confirmed 76 malicious payloads. [[2]](#sources)
 - The OWASP Agentic Skills Top 10 lists Malicious Skills as AST01 and Supply Chain Compromise as AST02. [[3]](#sources)
 
-skillshield checks for these patterns with 50 rules, 8 of them for MCP server replies saved as `.json` or `.jsonl` files, 1 for saved A2A agent cards and 1 that compares the MCP listings scanned together. It runs locally and needs no network access.
+skillshield checks for these patterns with 51 rules, 8 of them for MCP server replies saved as `.json` or `.jsonl` files, 1 for saved A2A agent cards and 1 that compares the MCP listings scanned together. It runs locally and needs no network access.
 
 ## Install
 
@@ -155,7 +155,7 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 
 ## What it detects
 
-50 rules. SG-101 to SG-108 read MCP server replies saved as `.json` or `.jsonl` files, SG-109 a saved A2A agent card, and SG-110 compares the tool names of the MCP listings scanned together ([MCP servers](docs/mcp.md)). The rest read the files a scan opens, as described below the table:
+51 rules. SG-101 to SG-108 read MCP server replies saved as `.json` or `.jsonl` files, SG-109 a saved A2A agent card, and SG-110 compares the tool names of the MCP listings scanned together ([MCP servers](docs/mcp.md)). The rest read the files a scan opens, as described below the table:
 
 | Rule | Severity | Name | OWASP MCP | ATLAS |
 |---|---|---|---|---|
@@ -199,6 +199,7 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 | SG-038 | CRITICAL | Instruction That Changes How Other Tools Run | MCP03 | — |
 | SG-039 | HIGH | Instruction for One Agent Product | MCP03 | AML.T0051.001 |
 | SG-040 | HIGH | Service, Scheduled Task or Login Item | — | AML.T0142 |
+| SG-041 | HIGH | Password-Protected Archive | MCP04 | — |
 | SG-101 | HIGH | Unsafe Server Authentication | MCP01, MCP07 | AML.T0055, AML.T0132 |
 | SG-102 | HIGH | Over-broad Tool Permissions | MCP02 | — |
 | SG-103 | HIGH | Unrestricted Path Parameter | MCP05 | — |
@@ -210,7 +211,7 @@ On the command line, SkillShield only reads the file you name with `--ignore-fil
 | SG-109 | MEDIUM | Unsafe Agent Card Endpoint | MCP01, MCP07 | AML.T0055, AML.T0132 |
 | SG-110 | HIGH | Tool Name Shadowing | MCP03 | — |
 
-SG-001 to SG-013, SG-015 to SG-040 are text rules; SG-036 and SG-037 read the frontmatter at the top of a `SKILL.md`. They read any file you name, whatever its extension, other than compiled Python. In a folder they read the file types listed in [Using SkillShield](docs/usage.md#check-a-skill-before-you-install-it) and `.jsonl` files that hold an MCP reply, and the scan lists the folder's other files as unscanned. SG-014 flags each `.pyc` or `.pyo` file, which the text rules do not read. SG-101 to SG-108 check the structure of a saved MCP listing, SG-109 the endpoints of a saved A2A agent card, and SG-110 the tool names of several listings scanned together (a folder, several paths, or `--installed`). Text rules also read server instructions, prompts and resources in that listing, and an agent card's description and skills.
+SG-001 to SG-013, SG-015 to SG-040 are text rules; SG-036 and SG-037 read the frontmatter at the top of a `SKILL.md`. They read any file you name, whatever its extension, other than compiled Python. In a folder they read the file types listed in [Using SkillShield](docs/usage.md#check-a-skill-before-you-install-it) and `.jsonl` files that hold an MCP reply, and the scan lists the folder's other files as unscanned. SG-014 flags each `.pyc` or `.pyo` file, which the text rules do not read, and SG-041 each archive that needs a password. SG-101 to SG-108 check the structure of a saved MCP listing, SG-109 the endpoints of a saved A2A agent card, and SG-110 the tool names of several listings scanned together (a folder, several paths, or `--installed`). Text rules also read server instructions, prompts and resources in that listing, and an agent card's description and skills.
 
 ## Documentation
 

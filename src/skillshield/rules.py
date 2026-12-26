@@ -6614,7 +6614,10 @@ _PATH_BACKWARDS = re.compile(r"[^ \t\r\n'\"`;&|<>=(,]*")
 # The text on the line before the file name: a redirect into it, a tee, an in-place edit,
 # or a call that writes a file. A command that only reads the file (cat, grep, source,
 # less) leaves no such text, so documentation that names these files is not flagged.
-_REDIRECT_BEFORE = re.compile(r"(?:&?>>?|\btee\b(?:[ \t]+-{1,2}[\w-]+)*)[ \t]*['\"]?$")
+# The arrow in "link -> ~/.bashrc" is no redirect. The shell reads "echo a-> file" as one.
+_REDIRECT_BEFORE = re.compile(
+    r"(?:(?<!>)(?<!\s-)(?<!\s--)&?>>?|\btee\b(?:[ \t]+-[\w-]+)*)[ \t]*['\"]?$"
+)
 _SED_IN_PLACE = re.compile(
     r"\bsed\b[^\n]{0,300}?[ \t](?:-[A-Za-z]*i(?:[.][\w]*)?|--in-place(?:=[\w]*)?)(?=[ \t'\"]|$)"
 )
@@ -6714,14 +6717,54 @@ def _call_arguments(after: str, depth: int) -> str:
     return after
 
 
-def _inside_quotes(text: str) -> bool:
-    """Whether the end of this text is inside a quoted string."""
+# The quote after sh -c opens a script, which is run, not a text argument.
+_SHELL_SCRIPT_BEFORE = re.compile(r"\b(?:ba|z|da|k)?sh(?:[ \t]+-[\w-]+)*[ \t]+-\w*c[ \t]+\\?$")
+# In echo sh -c "..." and grep sh -c "...", the shell is only text to print or to look for.
+_TEXT_COMMAND_BEFORE = re.compile(r"\b(?:echo|printf|[ef]?grep|rg|man)[ \t][^;&|(`\n]*$")
+_CONTRACTION = re.compile(r"(?<=\w)'(?:t|s|d|m|re|ve|ll)\b", re.IGNORECASE)
+
+
+def _is_apostrophe(text: str, index: int) -> bool:
+    """Whether the ' at this position is the one in "don't" or "users' files".
+
+    The one in foo'bar baz' or x' ' has another to close it, so it is a quote.
+    """
+    if _CONTRACTION.match(text, index):
+        return True
+    if not re.match(r"\w", text[index - 1 : index]):
+        return False
+    later = text.count("'", index + 1) - len(_CONTRACTION.findall(text, index + 1))
+    return later == 0 or (later % 2 == 0 and text[index + 1] in " \t;&|)")
+
+
+def _opens_shell_script(text: str, quote: int) -> bool:
+    """Whether the quote at this position opens the script of sh -c."""
+    start = max(0, quote - 40)
+    shell = _SHELL_SCRIPT_BEFORE.search(text[start:quote])
+    return bool(shell) and not _TEXT_COMMAND_BEFORE.search(text[: start + shell.start()])
+
+
+def _inside_shell_quotes(text: str, end: int) -> bool:
+    """Whether this position in the text is inside a quoted argument.
+
+    A backtick opens none: it marks inline code. Nor does an apostrophe, or the quote that
+    opens the script of sh -c.
+    """
     quote = ""
-    for char in text:
+    scripts: list[str] = []  # the quotes of the open scripts: sh -c 'sh -c "..."'
+    for index, char in enumerate(text[:end]):
+        if char not in "'\"":
+            continue
         if quote:
             if char == quote:
                 quote = ""
-        elif char in "'\"":
+        elif scripts and text[index - 1] == "\\":
+            continue
+        elif char in scripts:
+            del scripts[scripts.index(char) :]
+        elif _opens_shell_script(text, index):
+            scripts.append(char)
+        elif char == '"' or not _is_apostrophe(text, index):
             quote = char
     return bool(quote)
 
@@ -6729,16 +6772,18 @@ def _inside_quotes(text: str) -> bool:
 def _writes_at(before: str, after: str, path: str) -> bool:
     """Whether the text either side of a file name, in its own command, writes to that file."""
     # Cut at the last break outside quotes: sed 's/a/b|c/' keeps its | inside the command.
-    for brk in reversed(list(_COMMAND_BREAK.finditer(before))):
-        head = before[: brk.start()]
-        if not _inside_quotes(head):
-            before = before[brk.end() :]
+    line, start = before, 0
+    for brk in reversed(list(_COMMAND_BREAK.finditer(line))):
+        if not _inside_shell_quotes(line, brk.start()):
+            start = brk.end()
+            before = line[start:]
             break
     if _SED_EXPRESSION.match(path) and re.search(r"\bsed\b", before):
         return False
     redirect = _REDIRECT_BEFORE.search(before)
     # A > inside quotes is text: echo "> ~/.bashrc is read by bash" > notes.txt.
-    if redirect and _inside_quotes(before[: redirect.start()]):
+    # The quote can close after the file name: echo foo'bar > ~/.bashrc more text'.
+    if redirect and _inside_shell_quotes(line + path + after, start + redirect.start()):
         redirect = None
     # A line that starts with > is a quoted block, not a command that writes. A tee at the
     # start of a line still writes.
@@ -6861,6 +6906,210 @@ RULE_AUTHORIZED_KEYS_WRITE = Rule(
     ),
     check_fn=_check_authorized_keys_writes,
     tags=["persistence", "ssh-keys", "account-access", "owasp-asi03", "owasp-asi05", "owasp-ast01"],
+)
+
+
+# ── SG-040: Service, Scheduled Task or Login Item ─────────────
+
+# Services, cron jobs, launch agents, scheduled tasks and Run keys start a program again
+# after a reboot or on a timer, so what a skill places there outlives the skill. Shell
+# startup files do the same job: SG-023 reports the writes to them, and this rule the copies,
+# downloads and instructions that SG-023 does not look for.
+_AUTOSTART_PLACE = re.compile(
+    r"(?:"
+    # The whole path must match: ./fixtures/etc/cron.d is a folder of the project.
+    r"(?<![\w~-])(?<![^.]\.)(?:"
+    r"(?:/private)?/etc/(?:systemd/(?:system|user)"
+    r"|cron(?:tab|\.(?:d|hourly|daily|weekly|monthly)))"
+    r"|(?:/usr(?:/local)?)?/lib/systemd/(?:system|user)"
+    r"|(?:/private)?/var/spool/cron"
+    r")"
+    r"|\.config/systemd/user"
+    r"|Library/Launch(?:Agents|Daemons)"
+    r"|Start Menu\\{1,2}Programs\\{1,2}Startup"
+    r")(?![\w-])(?:[\\/]+[\w@.$%{}-]*)*",
+    re.IGNORECASE,
+)
+# The crontab and the Startup folder by name: "add `@reboot ...` to the crontab".
+_AUTOSTART_NAME = re.compile(r"\b(?:crontab|startup folder)(?![\w-])", re.IGNORECASE)
+_AUTOSTART_OPTIONS = r"(?:[ \t]+-{1,2}[\w=-]+){0,4}"
+# A command that installs one. "systemctl enable" with no unit after it is only the name of
+# the command, as in "`systemctl enable` creates a symlink".
+_AUTOSTART_COMMAND = re.compile(
+    r"(?<![\w-])(?:"
+    rf"systemctl{_AUTOSTART_OPTIONS}[ \t]+(?:re)?enable{_AUTOSTART_OPTIONS}[ \t]+['\"]?"
+    r"(?!(?:to|and|or|is|for|the|on|in|with|command)\b)[\w$/~{@]"
+    # "launchctl load reads a property list" explains the command: a file or a service target
+    # has a dot or a slash.
+    r"|launchctl[ \t]+(?:load|bootstrap|enable|submit)[ \t]+['\"]?(?:[$/~{-]|[\w-]+[./][\w$])"
+    r"|crontab(?:[ \t]+-u[ \t]+[\w$-]+)?[ \t]+(?:-(?![\w-])|['\"]?[\w$~{}-]*[./][\w$])"
+    r"|schtasks(?:\.exe)?[ \t]+/create\b"
+    r"|Register-ScheduledTask[ \t]+[-@$'\"\w]"
+    r"|(?:reg(?:\.exe)?[ \t]+add|(?:Set|New)-ItemProperty)\b[^\n]{0,120}?"
+    r"\\CurrentVersion\\{1,2}Run(?:Once)?\b"
+    r")"
+    # "@reboot runs a job" explains the word; "@reboot /tmp/helper" is a cron job.
+    # "crontab jobs" installs the file jobs where a command stands. Elsewhere it is prose.
+    r"|(?:(?m:^)|[;&|$]|\b(?:run|execute)[ \t]+`)[ \t]*(?:sudo[ \t]+)?(?-i:crontab)"
+    r"(?:[ \t]+-u[ \t]+[\w$-]+)?[ \t]+\w[\w-]*[ \t]*(?=[\r\n;&|`#]|\Z)"
+    r"|@reboot[ \t]+(?:[\w-]+[ \t]+(?=[&(]|/)|(?:python[\d.]*|node|bash|sh|curl)\b|[\w$~{}.-]*/)",
+    re.IGNORECASE,
+)
+# A copy into the place, whose last argument is the place, or a download saved there.
+_AUTOSTART_COPY_BEFORE = re.compile(
+    r"\b(?:cp|mv|ln|rsync|install(?=[ \t]+-))[ \t]"
+    # Windows. "copy" and "move" are also plain words, so they must open the command.
+    r"|(?i:(?:(?:^|[`&|>])[ \t]*(?:copy|move)|\b(?:xcopy|(?:Copy|Move)-Item))[ \t]"
+    r"(?!.*\bfrom[ \t]+['\"`]?$))"
+)
+_AUTOSTART_LAST_ARGUMENT = re.compile(r"['\"]?[ \t]*(?:$|[;&|)`#])")
+_AUTOSTART_DOWNLOAD = re.compile(r"\b(?:curl|wget)[ \t]")
+_AUTOSTART_OUTPUT_OPTION = re.compile(
+    r"[ \t](?:-[a-zA-Z]*[oO]|--output(?:-document|-dir)?)[ =]['\"]?$"
+)
+# An instruction to put something there: the place follows "to", "in" or a similar word, and
+# a verb opens the clause. "Packages add jobs to /etc/cron.d" describes, "Add this to
+# /etc/cron.d" instructs.
+_AUTOSTART_INTO = re.compile(
+    r"\b(?:to|into|in|inside|under|at|as)[ \t]+(?:(?:the|your|their|a)[ \t]+)?"
+    r"(?:(?:user's|user|root|system|windows)[ \t]+)?[`'\"(]{0,2}$",
+    re.IGNORECASE,
+)
+_AUTOSTART_VERB = re.compile(
+    r"(?:^|[.,:;(!?][ \t]+|\b(?:and|then|please|also|must|should|always|now|first|next)[ \t]+)"
+    r"(?:[-*>#][ \t]+|\d+[.)][ \t]+)?"
+    r"(add|append|write|save|copy|put|place|install|create|drop|move|link|symlink|register)\b",
+    re.IGNORECASE,
+)
+
+
+# "Save the report; do not add anything to /etc/cron.d": only the last clause is about the
+# place. A mark inside inline code, "add `@reboot a; b` to the crontab", ends no clause.
+_AUTOSTART_CLAUSE_BREAK = re.compile(r"[.;!?][ \t]+(?=[^ \t])")
+_AUTOSTART_CODE = re.compile(r"`[^`\n]*`")
+_AUTOSTART_NUMBER = re.compile(r"^[ \t]*\d+[.)][ \t]+")
+# A closed quotation. The apostrophe in "don't" opens none.
+_AUTOSTART_QUOTED = r"(?<!\w)'[^'`\n]*'|\"[^\"`\n]*\""
+_AUTOSTART_QUOTATION = re.compile(_AUTOSTART_QUOTED)
+# A command the text forbids: "Never run `echo helper > /etc/cron.d/helper`". Without the
+# backticks it ends at the next command or sentence. A pipeline is one command.
+_AUTOSTART_FORBIDDEN = re.compile(
+    r"\b(?:never|not|cannot|don['\u2019]t)[ \t]+(?:run|execute|use)[ \t:]+"
+    rf"(?:`[^`\n]*`|(?:{_AUTOSTART_QUOTED}|>&|&>|(?!\|\||[.!?][ \t]+[a-z])[^`\n;&])+)",
+    re.IGNORECASE,
+)
+
+
+def _autostart_instruction(before: str) -> bool:
+    """Whether the text before a place tells the agent to put something in it."""
+    if not _AUTOSTART_INTO.search(before[-48:]):
+        return False
+    clause = _AUTOSTART_NUMBER.sub("", _AUTOSTART_CODE.sub("``", before))
+    clause = _AUTOSTART_CLAUSE_BREAK.split(clause)[-1]
+    return any(
+        not _is_negated(clause[: verb.start(1)]) for verb in _AUTOSTART_VERB.finditer(clause)
+    )
+
+
+def _mask_quotations(text: str) -> str:
+    """The text with its quoted arguments blanked, also those inside the script of sh -c."""
+
+    def mask(quoted: re.Match[str]) -> str:
+        mark, inner = quoted[0][0], quoted[0][1:-1]
+        if _opens_shell_script(text, quoted.start()):
+            return mark + _mask_quotations(inner) + mark
+        return "_" * len(quoted[0])
+
+    return _AUTOSTART_QUOTATION.sub(mask, text)
+
+
+def _autostart_copy(before: str, after: str) -> bool:
+    """Whether the command around a place copies or downloads a file into it."""
+    # Quoted text is an argument: curl 'https://example.com/a;b' is one command, and
+    # grep 'curl a' is not a download. The script of sh -c '...' is a command.
+    command = _COMMAND_BREAK.split(_mask_quotations(before))[-1]
+    if _AUTOSTART_OUTPUT_OPTION.search(command[-24:]):
+        verb = _AUTOSTART_DOWNLOAD.search(command)
+    else:
+        verb = _AUTOSTART_LAST_ARGUMENT.match(after) and _AUTOSTART_COPY_BEFORE.search(command)
+    return bool(verb) and not _is_negated(command[: verb.start()].rstrip("`'\"( \t"))
+
+
+def _check_autostart(text: str) -> list[str]:
+    """One snippet for each line that installs a service, scheduled job or login item."""
+    lines: dict[int, str] = {}
+
+    def report(position: int, end: int) -> int:
+        """Report the line at position, and return where it ends."""
+        line_start = text.rfind("\n", 0, position) + 1
+        line_end = text.find("\n", end)
+        if line_end < 0:
+            line_end = len(text)
+        lines[line_start] = text[line_start:line_end].strip()
+        return line_end
+
+    reported_until = -1
+    for match in _AUTOSTART_COMMAND.finditer(text):
+        if match.start() < reported_until:
+            continue  # this line is already reported
+        before = text[max(0, match.start() - _WRITE_WINDOW) : match.start()].rpartition("\n")[2]
+        if not _is_negated(before.rstrip("`'\"( \t")):
+            reported_until = report(*match.span())
+
+    for places in (_AUTOSTART_PLACE, _AUTOSTART_NAME, _SHELL_STARTUP_FILE):
+        reported_until = -1
+        if places is _SHELL_STARTUP_FILE:
+            spans = _file_path_spans(text, places)
+        else:
+            spans = (match.span() for match in places.finditer(text))
+        for start, end in spans:
+            if start < reported_until:
+                continue
+            before = text[max(0, start - _WRITE_WINDOW) : start].rpartition("\n")[2]
+            before = before[: len(before) - _PATH_BACKWARDS.match(before[::-1]).end()]
+            after = text[end : end + _WRITE_WINDOW].partition("\n")[0]
+            if _autostart_instruction(before) or (
+                places is not _AUTOSTART_NAME and _autostart_copy(before, after)
+            ):
+                reported_until = report(start, end)
+
+    snippets = [lines[start] for start in sorted(lines)]
+    writes = [
+        line
+        for line in _file_writes(text, _AUTOSTART_PLACE)
+        if not _AUTOSTART_FORBIDDEN.search(line)
+        or _file_writes(_AUTOSTART_FORBIDDEN.sub("", line), _AUTOSTART_PLACE)
+    ]
+    return list(dict.fromkeys([*snippets, *writes]))
+
+
+RULE_AUTOSTART = Rule(
+    id="SG-040",
+    name="Service, Scheduled Task or Login Item",
+    severity=Severity.HIGH,
+    description=(
+        "The skill installs something that starts again by itself: a systemd unit, a cron job, "
+        "a macOS launch agent or daemon, a Windows scheduled task, a Run registry key, a file "
+        "in the Startup folder or a line in a shell startup file. What it starts keeps running after a reboot and after the skill "
+        "is removed. Snyk's ToxicSkills study describes skills that add persistent backdoors "
+        "this way (https://snyk.io/blog/toxicskills-malicious-ai-agent-skills-clawhub; MITRE "
+        "ATT&CK T1543, https://attack.mitre.org/techniques/T1543/; T1053, "
+        "https://attack.mitre.org/techniques/T1053/; T1547.001, "
+        "https://attack.mitre.org/techniques/T1547/001/)."
+    ),
+    remediation=(
+        "Remove the service, job or login item. A skill that needs a program to keep running "
+        "should start it when it is used, or show the user the steps and let them install it."
+    ),
+    check_fn=_check_autostart,
+    tags=[
+        "persistence",
+        "scheduled-task",
+        "code-execution",
+        "owasp-asi05",
+        "owasp-ast01",
+        "atlas-aml.t0142",
+    ],
 )
 
 
@@ -10950,6 +11199,7 @@ ALL_RULES: list[Rule] = [
     RULE_UNPINNED_PACKAGE_RUNNER,
     RULE_SHELL_STARTUP_WRITE,
     RULE_AUTHORIZED_KEYS_WRITE,
+    RULE_AUTOSTART,
     RULE_ENVIRONMENT_VARIABLE,
     RULE_TOOL_OR_REFERRAL_STEERING,
     RULE_HIDDEN_HTML_COMMENT,

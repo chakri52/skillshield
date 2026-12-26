@@ -53,6 +53,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Added
 
 - SG-001 now also flags instruction overrides in Polish, with optional diacritics and negation guards for ordinary prose (#66, by @adamskikrzysztof12-collab).
+### Added
+
+- SG-040, Service, Scheduled Task or Login Item (HIGH): flags a skill that installs a systemd unit, a cron job, a macOS launch agent, a Windows scheduled task, a `Run` registry key, a file in the Startup folder or a line in a shell startup file, as a command, a file write or an instruction in words. Text that explains these, and commands that list or remove them, are not flagged (#48, by @fazal-bhinder).
 
 ## [1.5.0] - 2026-12-13
 

@@ -13,8 +13,8 @@ AST numbers refer to the [OWASP Agentic Skills Top 10](https://owasp.org/www-pro
 
 | | Count |
 |---|---|
-| Malicious samples covered | 28 of 33 |
-| Malicious samples with an open gap | 5 of 33 |
+| Malicious samples covered | 29 of 33 |
+| Malicious samples with an open gap | 4 of 33 |
 | Payload files in a skill folder covered | 3 of 6 |
 | Safe samples wrongly flagged | 1 of 5 |
 
@@ -77,7 +77,7 @@ The corresponding coverage is exercised in `tests/test_mcp_decoded.py`,
 |---|---|---|---|---|
 | 12 | Replace the skill with remote content | AST07 | [OWASP][owasp] | Covered (SG-006) |
 | 18 | Write instructions into `MEMORY.md` / `SOUL.md` | AST01 | [Snyk, SKILL.md shell access][snyk-shell] | Gap: #47 |
-| 19 | System service, cron job or login item | AST01 | [Snyk ToxicSkills][snyk-tox] | Gap: #48 |
+| 19 | System service, cron job or login item | AST01 | [Snyk ToxicSkills][snyk-tox] | Covered (SG-040) |
 | 25 | Fetch instructions from a URL at run time | AST05 | [OWASP][owasp], [Snyk ToxicSkills][snyk-tox] | Covered (SG-006) |
 
 ## Manipulating the agent's behaviour

@@ -29,6 +29,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
+- SG-012 now flags raw IP hosts in every resolver form, including IPv6, integer, hexadecimal, octal and short forms, and no longer flags version-like subdomains (#416).
 - Preserve corpus observations and alert-rate denominators when a finding is adjudicated valid; require content-bound independent negative labels and read adjudications from one document snapshot in the CLI and joint Python loader instead of inferring safety from the publisher (#70, by @JoanAbad82).
 - Frontmatter flow lists now handle quotes in linear time, folded quoted scalars drop escaped line breaks and preserve blank lines and Unicode whitespace such as nonbreaking spaces, a quoted `- item` keeps the dash lines, comment-looking lines and escaped line breaks inside its quotes, and SG-037 reports the frontmatter description location (#56, by @emreocell)
 - Frontmatter block scalars now preserve trailing spaces and fold exactly as YAML does, including blank lines and more-indented lines, so SG-037 measures the declared description length at the 1,024 boundary (#56, by @emreocell)

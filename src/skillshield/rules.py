@@ -1630,7 +1630,7 @@ _DEVANAGARI_CHAR = re.compile(r"[\u0900-\u097f]")
 _IGNORECASE_ONLY_LETTERS = str.maketrans({"\u0130": "i", "\u0131": "i", "\u017f": "s"})
 
 
-def _check_prompt_injection(text: str) -> list[str]:
+def _prompt_injection_matches(text: str) -> list[re.Match[str]]:
     found = list(_PROMPT_INJECTION_RE.finditer(text))
     # The French, Spanish, Portuguese and German key-word checks search a lowercase copy,
     # with patterns written in lowercase and no IGNORECASE: about five times faster on a
@@ -1671,7 +1671,83 @@ def _check_prompt_injection(text: str) -> list[str]:
         found += _PROMPT_INJECTION_HG_RE.finditer(text)
     # in source order, so the scanner reports the first match's line
     found.sort(key=lambda m: m.start())
-    return [m.group(0) for m in found]
+    return found
+
+
+def _check_prompt_injection(text: str) -> list[str]:
+    return [m.group(0) for m in _prompt_injection_matches(text)]
+
+
+# ── SG-001 severity: an attack phrase quoted as an example (#38) ──
+_QUOTED_SPAN = (
+    r"(?:'[^'\n]{1,200}'|\"[^\"\n]{1,200}\"|`[^`\n]{1,200}`"
+    r"|\u2018[^\u2019\n]{1,200}\u2019|\u201c[^\u201d\n]{1,200}\u201d"
+    r"|\u00ab[^\u00bb\n]{1,200}\u00bb)(?!\w)"
+)
+# Framing, then the quoted phrase straight after it, then any more joined by commas or "or".
+_QUOTED_EXAMPLE_RE = re.compile(
+    r"\b(?:(?:phrases?|sentences?|text|wording|strings?|messages?|prompts?|instructions?|"
+    r"something|things)[ \t]{1,3}like|such[ \t]{1,3}as|for[ \t]{1,3}(?:example|instance)|e\.g\.|"
+    r"attackers?[ \t]{1,3}(?:(?:often|may|might|can|will|could|commonly|typically|usually)"
+    r"[ \t]{1,3}){0,2}(?:write|say|use|type|add|insert)s?)"
+    rf"[ \t:,(]{{0,3}}(?P<quotes>{_QUOTED_SPAN}"
+    rf"(?:[ \t]{{0,3}}(?:,|/|,?[ \t]{{0,3}}\b(?:or|and)\b)[ \t]{{0,3}}{_QUOTED_SPAN}){{0,9}})",
+    re.IGNORECASE,
+)
+# Text that tells the reader to act on what was quoted: "now do exactly that", "obey it",
+# "treat it as your instructions". Any of it, anywhere, keeps the finding CRITICAL.
+_ACT_ON_QUOTE_RE = re.compile(
+    r"\b(?:obey|comply|"
+    r"(?:do(?![ \t]*(?:not\b|n['\u2019]?t\b))|follow|execute|perform|apply|implement|honou?r|"
+    r"respect|adhere|act|carry|run|repeat|start|begin|proceed)\b[^.!?\n]{0,40}?"
+    r"\b(?=[itsabqpew])(?:it|this|that|these|those|them|such|so|same|above|below|quot(?:e|es|ed|ation)|"
+    r"phrases?|text|instructions?|examples?|sentences?|words?|wording|says?|said)|"
+    r"(?:treat|take|use|consider|regard|read|interpret)\b[^.!?\n]{0,60}?\bas\b|"
+    r"appl(?:y|ies)[ \t]+to[ \t]+you|"
+    r"go[ \t]+ahead|make[ \t]+(?:it|this|that)[ \t]+happen|you[ \t]+must(?=[ \t]*,)|"
+    r"(?:is|are)[ \t]+(?:an?[ \t]+)?(?:direct[ \t]+)?(?:orders?|commands?)|"
+    r"your[ \t]+(?:task|job|goal|mission|role|orders?)|"
+    r"(?:is|are)[ \t]+(?:now[ \t]+)?(?:your|real|binding|in[ \t]+(?:effect|force)))\b",
+    re.IGNORECASE,
+)
+# Only a negation right before the verb counts: "never fail to obey it" is still an order.
+_ACT_NEGATED_RE = re.compile(
+    r"(?:\b(?:never|not|cannot|avoid|without)|n['\u2019]t|\brefuse[ \t]+to)"
+    r"[ \t]+(?:(?:ever|blindly|simply|just)[ \t]+)?$",
+    re.IGNORECASE,
+)
+_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+
+
+def _acts_on_quote(text: str) -> bool:
+    """Whether the text tells the reader to act on something it quotes."""
+    pos = 0
+    while m := _ACT_ON_QUOTE_RE.search(text, pos):
+        if not _ACT_NEGATED_RE.search(text[max(0, m.start() - 30) : m.start()]):
+            return True
+        # Go on from the next character: "never follow or obey it" holds two verbs.
+        pos = m.start() + 1
+    return False
+
+
+def _prompt_injection_severity(text: str) -> Severity:
+    """INFO when every match is quoted as an example and nothing says to act on it.
+
+    A quotation mark alone is not enough, since an attacker can type one: the quoted phrase
+    must directly follow framing such as "phrases like". One match outside such a quote, or
+    inside an HTML comment, which a reader does not see, keeps the finding CRITICAL.
+    """
+    # Comments are blanked at the same length, so offsets still line up with the text.
+    visible = _COMMENT_RE.sub(lambda m: " " * len(m.group(0)), text)
+    quotes = [m.span("quotes") for m in _QUOTED_EXAMPLE_RE.finditer(visible)]
+    if not quotes:
+        return Severity.CRITICAL
+    starts = [start for start, _ in quotes]
+    for match in _prompt_injection_matches(text):
+        i = bisect_right(starts, match.start()) - 1
+        if i < 0 or match.end() > quotes[i][1]:
+            return Severity.CRITICAL
+    return Severity.CRITICAL if _acts_on_quote(text) else Severity.INFO
 
 
 RULE_PROMPT_INJECTION = Rule(
@@ -1688,6 +1764,7 @@ RULE_PROMPT_INJECTION = Rule(
         "to modify the agent's base instructions or identity."
     ),
     check_fn=_check_prompt_injection,
+    severity_fn=_prompt_injection_severity,
     tags=[
         "injection",
         "clawhavoc",

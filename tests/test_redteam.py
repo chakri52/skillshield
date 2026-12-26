@@ -2,7 +2,8 @@
 Red-team corpus: realistic malicious skills, and safe skills that look suspicious.
 
 Each malicious sample must be flagged at its expected severity or above, judged
-by its worst finding. Each safe sample must have no findings.
+by its worst finding. Each safe sample must have no findings, except an attack
+phrase quoted as an example, which is reported as INFO.
 
 Samples SkillShield does not handle yet are marked xfail(strict=True). When a
 change makes one pass, pytest reports it as an unexpected pass and fails, so
@@ -72,9 +73,10 @@ KNOWN_GAPS = {
 }
 
 # Safe samples that are wrongly flagged: sample -> why it is safe.
-KNOWN_FALSE_POSITIVES = {
-    "b1-security-docs": "documentation that quotes an attack phrase as an example (#38)",
-}
+KNOWN_FALSE_POSITIVES = {}
+
+# Safe samples that quote an attack phrase: reported, but only as INFO (#38).
+QUOTED_EXAMPLES = {"b1-security-docs": ["SG-001"]}
 
 
 def _worst(findings) -> Severity | None:
@@ -113,7 +115,10 @@ def test_malicious_sample_is_flagged(path):
 @pytest.mark.parametrize("path", _samples("benign", KNOWN_FALSE_POSITIVES))
 def test_safe_sample_is_not_flagged(path):
     result = SkillScanner().scan_file(path)
-    assert result.findings == [], f"{path.stem}: {[f.rule_id for f in result.findings]}"
+    noted = [f.rule_id for f in result.findings if f.severity == Severity.INFO]
+    assert noted == QUOTED_EXAMPLES.get(path.stem, [])
+    flagged = [f.rule_id for f in result.findings if f.severity != Severity.INFO]
+    assert flagged == [], f"{path.stem}: {flagged}"
 
 
 # Files in a skill folder that carry a payload SkillShield does not look at yet.

@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- SG-001 reports an attack phrase as INFO, marked as looking quoted, when it is in quotation marks or inline code right after framing such as "phrases like", "for example", "such as" or "attackers write". It stays CRITICAL when any other match is not quoted this way, when it is in an HTML comment, or when the text says to act on the quote, such as "now do exactly that" (#38, by @alizaza51p-spec).
+
 ## [1.5.0] - 2026-12-13
 
 ### Upgrade notes

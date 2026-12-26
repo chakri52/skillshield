@@ -31,6 +31,7 @@ from skillshield.rules import (
     _check_hidden_html_comments,
     _escape_control_characters,
     _is_hidden_comment_body,
+    _prompt_injection_severity,
     _text_without_filler,
     find_tool_shadowing,
     hidden_tag_match_details,
@@ -1452,6 +1453,8 @@ class SkillScanner:
                     comment_spans,
                     located if body is text and len(located) == len(snippets) else None,
                 )
+            if rule.severity_fn is _prompt_injection_severity and rated == Severity.INFO:
+                snippets = [f"[looks quoted as an example] {s}" for s in snippets]
             snippets = snippets + [f"[hidden in Unicode tag characters] {s}" for s in found_hidden]
             snippets += [f"[decoded base64] {snippet}" for snippet, _ in found_decoded]
             snippets += [snippet for _, snippet in hits]

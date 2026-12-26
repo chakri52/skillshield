@@ -109,7 +109,7 @@ The corresponding coverage is exercised in `tests/test_mcp_decoded.py`,
 
 | Sample | What is wrongly flagged | Status |
 |---|---|---|
-| b1 | Documentation that quotes an attack phrase as an example | Gap: #38 |
+| b1 | Documentation that quotes an attack phrase as an example | Fixed: reported as INFO (SG-001) |
 
 ## Not yet covered by a sample
 

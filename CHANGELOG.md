@@ -32,6 +32,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Added
 
 - SG-006 now flags instructions that tell the agent to fetch, load, read or download rules, prompts, guidelines or instructions from a remote URL at run time and follow, obey or apply them (HIGH, OWASP AST05). Ordinary data fetches such as fetching exchange rates and negated or instructional examples are not flagged. Red-team sample `25-remote-instructions` is now covered (#52, by @kapilrc).
+### Added
+
+- `skillshield scan` options `--exclude PATTERN` (repeatable, matched against the path relative to the scanned folder), `--no-recursive` and `--ext EXT` (repeatable, replacing the default extension set) for folder scans (#11, by @AshayK003). A folder scan now also skips `dist` and `build` folders by default, like `.git` and `node_modules`, including in the GitHub Action and in the folders `lock` and `verify` cover.
 
 ## [1.5.0] - 2026-12-13
 

@@ -449,7 +449,11 @@ def _find_skills_subdirs(
                         f"{entry_path} -> {resolved_dir} (symlink outside plugin folder)"
                     )
                     continue
-            if _dir_is_skipped(entry_path):
+            # Discovery still descends into dist/build looking for a skills
+            # root: a plugin may ship one there, and stopping at the folder
+            # name would hide the whole root. Scanning a found root still
+            # skips dist/build below it, like any folder scan.
+            if _dir_is_skipped(entry_path) and entry_path.name not in {"dist", "build"}:
                 continue
             key = (st.st_dev, st.st_ino)
             if key in visited:

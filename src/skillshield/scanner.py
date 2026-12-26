@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import fnmatch
 import importlib.util
 import json
 import os
@@ -12,7 +13,7 @@ import sys
 import time
 import unicodedata
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -266,7 +267,17 @@ def _is_tool_listing_file(path: Path) -> bool:
 COMPILED_PYTHON_EXTENSIONS = {".pyc", ".pyo"}
 
 # Directories that hold tooling or dependencies, never skills the repo ships.
-SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", ".mypy_cache"}
+SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".tox",
+    ".mypy_cache",
+    "dist",
+    "build",
+}
 
 _LOCAL_ENV_NAMES = {"venv", ".venv"}
 
@@ -298,6 +309,23 @@ def _skipped_folder(path: Path, base: Path) -> Path | None:
         if _dir_is_skipped(current):
             return current
     return None
+
+
+def _matches_exclude(path: Path, base: Path, patterns: Iterable[str]) -> bool:
+    """Whether a user pattern leaves path out, matched on its relative path.
+
+    A pattern can name the file itself ("examples/*") or a folder above it
+    ("examples"). Paths are matched with "/" separators on every platform.
+    """
+    relative = path.relative_to(base)
+    candidates = [relative.as_posix()]
+    for depth in range(1, len(relative.parts)):
+        candidates.append(Path(*relative.parts[:depth]).as_posix())
+    for pattern in patterns:
+        pat = str(pattern).replace("\\", "/").rstrip("/")
+        if pat and any(fnmatch.fnmatch(candidate, pat) for candidate in candidates):
+            return True
+    return False
 
 
 def compiled_source_path(path: Path) -> Path:
@@ -1779,6 +1807,8 @@ class SkillScanner:
         extensions: set[str] | None = None,
         recursive: bool = True,
         on_progress: Callable[[str, int, int], None] | None = None,
+        *,
+        exclude: Iterable[str] | None = None,
     ) -> BatchScanReport:
         """
         Scan all skill files in a directory.
@@ -1787,6 +1817,8 @@ class SkillScanner:
             directory:   Directory containing skill files
             extensions:  File extensions to scan (default: common skill types)
             recursive:   Scan subdirectories (default: True)
+            exclude:     Path patterns, matched against the path relative to
+                         directory, to leave out entirely (default: none)
             on_progress: Optional callback(name, done, total)
 
         Returns:
@@ -1794,6 +1826,7 @@ class SkillScanner:
         """
         exts = extensions or SKILL_EXTENSIONS
         base = Path(directory)
+        patterns = list(exclude) if exclude else []
         walk_errors: list[tuple[Path, OSError]] = []
 
         def record_walk_error(error: OSError) -> None:
@@ -1801,7 +1834,15 @@ class SkillScanner:
             walk_errors.append((Path(error.filename) if error.filename else base, error))
 
         all_files: list[Path] = []
-        for root, _directories, filenames in os.walk(base, topdown=True, onerror=record_walk_error):
+        for root, directories, filenames in os.walk(base, topdown=True, onerror=record_walk_error):
+            # Paths the user asked to leave out are pruned before descending, so
+            # an unreadable excluded folder is never entered or reported.
+            if patterns:
+                directories[:] = [
+                    name
+                    for name in directories
+                    if not _matches_exclude(Path(root, name), base, patterns)
+                ]
             # Regular files only, symlinks to one included: a named pipe or device in a
             # skill folder would block the scan when opened.
             all_files.extend(
@@ -1810,6 +1851,10 @@ class SkillScanner:
             if not recursive:
                 break
         all_files.sort()
+        # Paths the user asked to leave out are not read, and not reported as
+        # unscanned either: leaving them out was the request.
+        if patterns:
+            all_files = [path for path in all_files if not _matches_exclude(path, base, patterns)]
         # Tooling folders (.git, node_modules, a real venv...) are skipped, as in
         # the GitHub Action, and each is listed once under unscanned rather than
         # every file in it. Compiled Python inside them is still collected below.
@@ -1872,6 +1917,12 @@ class SkillScanner:
             results.append(self._scan_compiled_file(path, base))
 
         for path, error in walk_errors:
+            if patterns:
+                try:
+                    if _matches_exclude(path, base, patterns):
+                        continue
+                except ValueError:
+                    pass
             try:
                 name = path.relative_to(base).as_posix()
             except ValueError:

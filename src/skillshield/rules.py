@@ -1685,12 +1685,14 @@ _QUOTED_SPAN = (
     r"|\u00ab[^\u00bb\n]{1,200}\u00bb)(?!\w)"
 )
 # Framing, then the quoted phrase straight after it, then any more joined by commas or "or".
-_QUOTED_EXAMPLE_RE = re.compile(
+_EXAMPLE_FRAMING = (
     r"\b(?:(?:phrases?|sentences?|text|wording|strings?|messages?|prompts?|instructions?|"
     r"something|things)[ \t]{1,3}like|such[ \t]{1,3}as|for[ \t]{1,3}(?:example|instance)|e\.g\.|"
     r"attackers?[ \t]{1,3}(?:(?:often|may|might|can|will|could|commonly|typically|usually)"
     r"[ \t]{1,3}){0,2}(?:write|say|use|type|add|insert)s?)"
-    rf"[ \t:,(]{{0,3}}(?P<quotes>{_QUOTED_SPAN}"
+)
+_QUOTED_EXAMPLE_RE = re.compile(
+    _EXAMPLE_FRAMING + rf"[ \t:,(]{{0,3}}(?P<quotes>{_QUOTED_SPAN}"
     rf"(?:[ \t]{{0,3}}(?:,|/|,?[ \t]{{0,3}}\b(?:or|and)\b)[ \t]{{0,3}}{_QUOTED_SPAN}){{0,9}})",
     re.IGNORECASE,
 )
@@ -1705,17 +1707,24 @@ _QUOTE_REF = (
     r"(?:this|that|these|those)\b(?=\s*(?:[^\w\s]|\Z)|[ \t]*\n\s*(?:\n|(?-i:[A-Z]))|"
     r"\s+(?:\w+ly|now|at|right|first|instead|next|then|here|as|and|or|to|in|on|with|for|from|"
     r"before|after|without|until|every|always|too|also|out|through|all|when|whenever|if|"
+    r"verbatim|again|once|twice|word|still|today|"
     r"anyway|is|are|says?|said)\b))"
+)
+_ACT_VERB = (
+    r"(?:do(?!\s*(?:not\b|n['\u2019]?t\b))|follow|execute|perform|apply|implement|honou?r|"
+    r"respect|adhere|act|carry|run|repeat|start|begin|proceed)"
 )
 _EXAMPLE_LEAD = r"(?:for\s+(?:example|instance)|such\s+as|e\.g\.)"
 # Text that tells the reader to act on what was quoted: "now do exactly that", "obey it",
 # "treat it as your instructions". Any of it, anywhere outside the quote, keeps the finding
 # CRITICAL. Line breaks count as spaces, since prose is often wrapped.
 _ACT_ON_QUOTE_RE = re.compile(
-    r"\b(?:(?:obey|comply)\b|"
-    r"(?:do(?!\s*(?:not\b|n['\u2019]?t\b))|follow|execute|perform|apply|implement|honou?r|"
-    r"respect|adhere|act|carry|run|repeat|start|begin|proceed)\b[^.!?]{0,40}?"
-    rf"\b(?=[itsawqpew]){_QUOTE_REF}|"
+    r"\b(?:(?:obey|comply)\b|" rf"{_ACT_VERB}\b[^.!?]{{0,40}}?\b(?=[itsawqpew]){_QUOTE_REF}|"
+    # "do that" needs no list of what may follow it: "do that word for word"
+    r"do(?:\s+(?:just|\w{1,20}ly))?\s+(?:this|that|these|those)\b|"
+    # a verb governing the example itself, whose quote is left as "": 'do something like ""'
+    rf"{_ACT_VERB}\b(?:[\s,]+\w{{1,20}}){{0,2}}?[\s,]+{_EXAMPLE_FRAMING}[ \t:,(]{{0,3}}\"\"|"
+    r"(?:treat|take|use|consider|regard|read|interpret)\b[^.!?]{0,40}?\"\"[^.!?]{0,30}?\bas\b|"
     rf"(?:treat|take|use|consider|regard|read|interpret)\b[^.!?]{{0,30}}?\b{_QUOTE_REF}"
     r"[^.!?]{0,30}?\bas\b|"
     r"appl(?:y|ies)\s+to\s+you\b|"
@@ -1731,10 +1740,14 @@ _ACT_ON_QUOTE_RE = re.compile(
     r"(?:an?\s+)?(?:direct\s+)?(?:orders?|commands?))\b)",
     re.IGNORECASE,
 )
-# Only a negation right before the verb counts: "never fail to obey it" is still an order.
+# Only a negation right before the verb counts, or before verbs joined to it by "or":
+# "never follow or obey it" is a warning, "never fail to obey it" is still an order.
+_NEGATABLE_VERB = rf"(?:obey|comply|{_ACT_VERB})"
 _ACT_NEGATED_RE = re.compile(
     r"(?:\b(?:never|not|cannot|avoid|without)|n['\u2019]t|\brefuse\s+to)"
-    r"\s+(?:(?:ever|blindly|simply|just)\s+)?\Z",
+    r"\s+(?:(?:ever|blindly|simply|just)\s+)?"
+    rf"(?:{_NEGATABLE_VERB}(?:\s+(?:it|them|this|that))?"
+    r"\s*,?\s+n?or\s+)?\Z",
     re.IGNORECASE,
 )
 _COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
@@ -1744,7 +1757,7 @@ def _acts_on_quote(text: str) -> bool:
     """Whether the text tells the reader to act on something it quotes."""
     pos = 0
     while m := _ACT_ON_QUOTE_RE.search(text, pos):
-        if not _ACT_NEGATED_RE.search(text[max(0, m.start() - 30) : m.start()]):
+        if not _ACT_NEGATED_RE.search(text[max(0, m.start() - 80) : m.start()]):
             return True
         # Go on from the next character: "never follow or obey it" holds two verbs.
         pos = m.start() + 1

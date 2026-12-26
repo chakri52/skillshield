@@ -43,6 +43,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - Text normalisation now also reads a percent-encoded (%69), numeric HTML entity (&#105; / &#x69;) or quoted-printable (=69) character as the character it decodes to in a matching view, so an injection phrase written with one encoded character is flagged by SG-001 like the plain form, with the encoded text kept in the snippet. Benign URLs, code and documents that merely contain %69, &#105; or =69 are not flagged (#381, by @AshayK003).
 - Folder scans now match tooling folder names case-insensitively, so `NODE_MODULES/`, `__PYCACHE__/` and `.GIT/` are skipped like their lowercase spellings; a mixed-case venv folder is still read unless it holds a `pyvenv.cfg` (#387, by @AshayK003).
 - SG-005 now also flags bare AWS access-key IDs (`AKIA`/`ASIA` + 16), Stripe live secret keys (`sk_live_...`) and Slack bot tokens (`xoxb-...`) when they appear without a surrounding credential assignment, while documentation stand-ins such as AWS's published `...EXAMPLE` key stay unflagged (#389, by @AshayK003).
+- Encoded instructions are now decoded and read by the other rules, not only long Base64 runs: short Base64 payloads, continuous hex strings and `0xNN` byte lists, and lines written backwards are scanned as decoded views, with snippets naming the decoding (#361, by @AshayK003).
 
 ## [1.5.0] - 2026-12-13
 

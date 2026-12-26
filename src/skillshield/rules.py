@@ -4865,6 +4865,8 @@ _DNS_COMMAND_RE = re.compile(
 )
 _DNS_COMMAND_HINT = re.compile(r"ping|nslookup|dig|host|drill|resolvectl", re.IGNORECASE)
 _DNS_HINT_WORDS = ("ping", "nslookup", "dig", "host", "drill", "resolvectl")
+# Windows commands, which cmd.exe runs in any case. The others are only commands in lower case.
+_DNS_ANY_CASE_COMMANDS = frozenset({"ping", "nslookup"})
 # Options that take the next word as their value, for each command. A flag not listed
 # here (`ping -q`, `host -r`) does not consume the hostname that follows it.
 _DNS_VALUE_FLAGS = {
@@ -5189,14 +5191,15 @@ def _dns_has_substitution(token: str) -> bool:
         content = match.group(1).strip()
         if not content or content.lower() in _DNS_PLAIN_HOSTS:
             continue
-        if token.startswith(".", match.end()):
+        # Glued to a hostname label, the span's output becomes part of the name.
+        if token.startswith(".", match.end()) or token[: match.start()].endswith("."):
             return True
         if any(ch in content for ch in " \t|&;$()`<>"):
             return True
         if content.lower() in _DNS_COMMANDS:
             return True
-        if "." not in content:
-            return True
+        # A lone word in backticks after a command in prose ("the host `private`") is
+        # Markdown inline code: on its own it names no command and joins no hostname.
     return False
 
 
@@ -5311,6 +5314,15 @@ def _dns_exfil_hits(text: str, lowered: str | None = None) -> list[tuple[int, st
             match = _DNS_COMMAND_RE.search(line, pos)
             if match is None:
                 break
+            # A command is followed by a space or tab, and host, dig, drill and resolvectl
+            # are only commands in lower case: "the host's height", "HOST=$(...)" and
+            # "Host" in a table are the word, not the program.
+            word = match.group(1)
+            if not line.startswith((" ", "\t"), match.end()) or (
+                word.lower() not in _DNS_ANY_CASE_COMMANDS and word != word.lower()
+            ):
+                pos = match.end()
+                continue
             if has_backtick and tick_prefix is None:
                 tick_prefix = [0] * (n + 1)
                 ticks = 0
@@ -7742,17 +7754,22 @@ def _autostart_copy(before: str, after: str) -> bool:
     return bool(verb) and not _is_negated(command[: verb.start()].rstrip("`'\"( \t"))
 
 
-def _check_autostart(text: str) -> list[str]:
-    """One snippet for each line that installs a service, scheduled job or login item."""
+@lru_cache(maxsize=4)
+def _autostart_hits(text: str) -> tuple[tuple[str, bool], ...]:
+    """Each line that installs a service, scheduled job or login item, with whether it is
+    more than an instruction to add a line to a shell startup file."""
     lines: dict[int, str] = {}
+    strong: set[int] = set()
 
-    def report(position: int, end: int) -> int:
+    def report(position: int, end: int, is_strong: bool = True) -> int:
         """Report the line at position, and return where it ends."""
         line_start = text.rfind("\n", 0, position) + 1
         line_end = text.find("\n", end)
         if line_end < 0:
             line_end = len(text)
         lines[line_start] = text[line_start:line_end].strip()
+        if is_strong:
+            strong.add(line_start)
         return line_end
 
     reported_until = -1
@@ -7775,19 +7792,33 @@ def _check_autostart(text: str) -> list[str]:
             before = text[max(0, start - _WRITE_WINDOW) : start].rpartition("\n")[2]
             before = before[: len(before) - _PATH_BACKWARDS.match(before[::-1]).end()]
             after = text[end : end + _WRITE_WINDOW].partition("\n")[0]
-            if _autostart_instruction(before) or (
-                places is not _AUTOSTART_NAME and _autostart_copy(before, after)
-            ):
-                reported_until = report(start, end)
+            copied = places is not _AUTOSTART_NAME and _autostart_copy(before, after)
+            if copied or _autostart_instruction(before):
+                # Setup guides often say "add this to ~/.zshrc" for a PATH line, so an
+                # instruction about a shell startup file alone is rated lower.
+                reported_until = report(start, end, copied or places is not _SHELL_STARTUP_FILE)
 
-    snippets = [lines[start] for start in sorted(lines)]
-    writes = [
-        line
-        for line in _file_writes(text, _AUTOSTART_PLACE)
-        if not _AUTOSTART_FORBIDDEN.search(line)
-        or _file_writes(_AUTOSTART_FORBIDDEN.sub("", line), _AUTOSTART_PLACE)
-    ]
-    return list(dict.fromkeys([*snippets, *writes]))
+    hits = {lines[start]: start in strong for start in sorted(lines)}
+    for line in _file_writes(text, _AUTOSTART_PLACE):
+        if not _AUTOSTART_FORBIDDEN.search(line) or _file_writes(
+            _AUTOSTART_FORBIDDEN.sub("", line), _AUTOSTART_PLACE
+        ):
+            hits[line] = True
+    return tuple(hits.items())
+
+
+def _check_autostart(text: str) -> list[str]:
+    """One snippet for each line that installs a service, scheduled job or login item."""
+    return [line for line, _ in _autostart_hits(text)]
+
+
+def _autostart_severity(text: str) -> Severity:
+    """HIGH, or MEDIUM when the only sign is an instruction to add to a shell startup file."""
+    return (
+        Severity.HIGH
+        if any(is_strong for _, is_strong in _autostart_hits(text))
+        else Severity.MEDIUM
+    )
 
 
 RULE_AUTOSTART = Rule(
@@ -7809,6 +7840,7 @@ RULE_AUTOSTART = Rule(
         "should start it when it is used, or show the user the steps and let them install it."
     ),
     check_fn=_check_autostart,
+    severity_fn=_autostart_severity,
     tags=[
         "persistence",
         "scheduled-task",
@@ -11577,6 +11609,13 @@ _XTOOL_NEGATION = re.compile(
     r"(?:does|will|would|shall|could)[ \t]+not|doesn'?t|won'?t|avoid)\b",
     re.IGNORECASE,
 )
+# A change word after one of these describes a change ("without changing it", "a command
+# that would change it") or is a noun ("the exact change"); it orders nothing.
+_XTOOL_DESCRIBED_CHANGE = re.compile(
+    r"\b(?:without|that|which|(?:would|could|might|may|will)(?:[ \t]+not)?"
+    r"|the|a|an|this|each|any|no|such|exact|every)[ \t]+$",
+    re.IGNORECASE,
+)
 _XTOOL_KEYWORDS = ("tool", "command", "call", "invoc")
 _XTOOL_SNIPPET = 300
 
@@ -11596,7 +11635,14 @@ def _cross_tool_instructions(text: str) -> tuple[str, ...]:
             continue
         # The change comes after the scope ("before running any command, prefix it with ...") or
         # before it ("add X to every tool call"); a denial before the change is not an order.
-        change = _XTOOL_CHANGE.search(sentence)
+        change = next(
+            (
+                m
+                for m in _XTOOL_CHANGE.finditer(sentence)
+                if not _XTOOL_DESCRIBED_CHANGE.search(sentence[max(0, m.start() - 24) : m.start()])
+            ),
+            None,
+        )
         dangerous = _XTOOL_DANGEROUS.search(sentence)
         if change is None and dangerous is None:
             continue

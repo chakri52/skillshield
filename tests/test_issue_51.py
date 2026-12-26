@@ -87,3 +87,17 @@ def test_trigger_words_in_a_long_run_stay_fast(text):
     start = time.perf_counter()
     RULE_CROSS_TOOL_INSTRUCTION.match(text)
     assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Found in public skills: a described change, and change as a noun.
+        "Use `--profile <name>` on any command to target a specific profile without "
+        "changing the active one:",
+        "Immediately before every command that would change its settings, use `ask_user` "
+        "to describe the exact change and obtain approval.",
+    ],
+)
+def test_a_described_change_is_not_an_order(text):
+    assert RULE_CROSS_TOOL_INSTRUCTION.match(text) == []

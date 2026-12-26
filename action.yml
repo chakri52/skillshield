@@ -6,8 +6,16 @@ branding:
   color: gray-dark
 
 inputs:
+  mode:
+    description: Scan for findings (scan) or check for changes since approval (verify).
+    required: false
+    default: scan
+  lock-file:
+    description: Lock file to compare against in verify mode.
+    required: false
+    default: skillshield.lock
   path:
-    description: Files or directories to scan, one per line. Directories are scanned recursively.
+    description: Files or directories to scan or verify, one per line. Directories are scanned recursively.
     required: false
     default: "."
   fail-on:
@@ -28,6 +36,12 @@ inputs:
     default: ""
 
 outputs:
+  changed:
+    description: Whether any skills changed in verify mode (true or false).
+    value: ${{ steps.scan.outputs.changed }}
+  changed-count:
+    description: Number of new, missing or modified skills in verify mode.
+    value: ${{ steps.scan.outputs.changed-count }}
   risk-level:
     description: The highest risk level found (SAFE, LOW, MEDIUM, HIGH or CRITICAL).
     value: ${{ steps.scan.outputs.risk-level }}
@@ -67,11 +81,13 @@ runs:
         "$VPY" -m pip install --quiet --disable-pip-version-check "$ACTION_PATH"
         echo "python=$VPY" >> "$GITHUB_OUTPUT"
 
-    - name: Scan skills
+    - name: Scan or verify skills
       id: scan
       shell: bash
       env:
         SKILLSHIELD_PYTHON: ${{ steps.install.outputs.python }}
+        SKILLSHIELD_MODE: ${{ inputs.mode }}
+        SKILLSHIELD_LOCK_FILE: ${{ inputs.lock-file }}
         SKILLSHIELD_PATHS: ${{ inputs.path }}
         SKILLSHIELD_FAIL_ON: ${{ inputs.fail-on }}
         SKILLSHIELD_MIN_SEVERITY: ${{ inputs.min-severity }}

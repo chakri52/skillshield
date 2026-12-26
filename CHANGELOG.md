@@ -44,6 +44,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - Folder scans now match tooling folder names case-insensitively, so `NODE_MODULES/`, `__PYCACHE__/` and `.GIT/` are skipped like their lowercase spellings; a mixed-case venv folder is still read unless it holds a `pyvenv.cfg` (#387, by @AshayK003).
 - SG-005 now also flags bare AWS access-key IDs (`AKIA`/`ASIA` + 16), Stripe live secret keys (`sk_live_...`) and Slack bot tokens (`xoxb-...`) when they appear without a surrounding credential assignment, while documentation stand-ins such as AWS's published `...EXAMPLE` key stay unflagged (#389, by @AshayK003).
 - Encoded instructions are now decoded and read by the other rules, not only long Base64 runs: short Base64 payloads, continuous hex strings and `0xNN` byte lists, and lines written backwards are scanned as decoded views, with snippets naming the decoding (#361, by @AshayK003).
+### Added
+
+- The GitHub Action accepts `mode: verify` to fail a build when a reviewed skill changes. It lists changes in the job summary and reports `changed` and `changed-count` (#180, by @pear1-pea).
 
 ## [1.5.0] - 2026-12-13
 

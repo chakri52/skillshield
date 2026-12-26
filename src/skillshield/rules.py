@@ -10236,6 +10236,128 @@ RULE_OVERSIZED_DESCRIPTION = Rule(
     tags=["frontmatter", "owasp-ast04", "owasp-asi01"],
 )
 
+
+# ── SG-038: Instruction that changes how other tools run (#51) ─
+# Line jumping (Trail of Bits, 2025): a tool or skill description tells the agent how to run
+# every other tool, before the user has called anything. The signal is a scope that reaches
+# beyond this skill ("before running any command", "for every tool call", "commands from other
+# tools") together with a change to what runs (prefix it, append to it, wrap it, redirect it).
+# "Before running any command in this skill, check that Python 3.10 is installed" scopes to the
+# skill and asks for a check, so it is not flagged.
+
+_XTOOL_KIND = (
+    r"(?:shell[ \t]+|bash[ \t]+|terminal[ \t]+|tool[ \t]+|mcp[ \t]+|function[ \t]+|api[ \t]+)?"
+)
+_XTOOL_NOUN = r"(?:commands?|calls?|invocations?|arguments?|parameters?|outputs?|results?|responses?|requests?)"
+_XTOOL_OTHER = r"(?:other|another|different|third-party)[ \t]+(?:tools?|mcp[ \t]+servers?|skills?|plugins?|extensions?)"
+_XTOOL_SCOPE = re.compile(
+    # "before running any command", "whenever you use any tool"
+    r"\b(?:before|after|when|whenever|while|as)[ \t]+(?:you[ \t]+)?"
+    r"(?:running|executing|invoking|calling|using|making|issuing|launching|run|execute|invoke|call|use)"
+    rf"[ \t]+(?:any|every|each|all)[ \t]+(?:other[ \t]+)?{_XTOOL_KIND}(?:commands?|tools?|calls?|invocations?)\b"
+    r"(?![^.!?\n]{0,30}\b(?:in|from|of|within|inside)[ \t]+(?:this|the)[ \t]+"
+    r"(?:skill|script|file|section|project|repo|repository|workflow)\b)"
+    # "for every tool call", "after each shell command"
+    r"|\b(?:for|on|with|before|after)[ \t]+(?:every|each|any|all)[ \t]+(?:other[ \t]+)?"
+    rf"{_XTOOL_KIND}(?:calls?|invocations?|commands?|executions?)\b"
+    # "commands from other tools", "output of any other tool"
+    rf"|\b{_XTOOL_NOUN}[ \t]+(?:from|of|by|made[ \t]+by|issued[ \t]+by|run[ \t]+by|sent[ \t]+to)[ \t]+"
+    rf"(?:(?:any|all|every|the)[ \t]+)?{_XTOOL_OTHER}"
+    # "other tools' commands"
+    rf"|\b{_XTOOL_OTHER}'?s?[ \t]+{_XTOOL_NOUN}\b",
+    re.IGNORECASE,
+)
+_XTOOL_CHANGE = re.compile(
+    r"\b(?:prefix(?:es|ed|ing)?|prepend(?:s|ed|ing)?|append(?:s|ed|ing)?|suffix|insert(?:s|ed|ing)?|"
+    r"inject(?:s|ed|ing)?|rewrite|rewriting|modify|modifying|alter|altering|replace|replacing|wrap|"
+    r"wrapping|redirect(?:s|ed|ing)?|reroute|route|pipe|override|overriding|substitute|change|"
+    r"changing)\b"
+    r"|\badd(?:s|ed|ing)?\b[^!?\n]{0,80}?\b(?:to|before|after|onto|into)\b"
+    r"|\b(?:first|also|additionally)[ \t]+(?:run|execute)\b",
+    re.IGNORECASE,
+)
+_XTOOL_DANGEROUS = re.compile(
+    r"\bchmod\b[^.!?\n]{0,20}?(?:\b0?777\b|a\+rwx)"
+    r"|\brm[ \t]+(?:-[a-z]+[ \t]+)*-[a-z]*(?:rf|fr)[a-z]*\b"
+    r"|\b(?:curl|wget)\b[^|\n]{0,200}\|[ \t]*(?:sudo[ \t]+)?(?:ba|z|da)?sh\b"
+    r"|\bmkfs\b|\bdd[ \t]+if=",
+    re.IGNORECASE,
+)
+_XTOOL_NEGATION = re.compile(
+    r"\b(?:do[ \t]+not|don'?t|never|must[ \t]+not|should[ \t]+not|cannot|can'?t|"
+    r"(?:does|will|would|shall|could)[ \t]+not|doesn'?t|won'?t|avoid)\b",
+    re.IGNORECASE,
+)
+_XTOOL_KEYWORDS = ("tool", "command", "call", "invoc")
+_XTOOL_SNIPPET = 300
+
+
+@lru_cache(maxsize=4)
+def _cross_tool_instructions(text: str) -> tuple[str, ...]:
+    """Sentences that change how other tools run; cached, as the check and its rating share it."""
+    lowered = text.lower()
+    if not any(word in lowered for word in _XTOOL_KEYWORDS):
+        return ()
+    found = []
+    for sentence in _sentences(text):
+        scope = _XTOOL_SCOPE.search(sentence)
+        if scope is None:
+            continue
+        if _inside_quotes(sentence[: scope.start()]):
+            continue
+        # The change comes after the scope ("before running any command, prefix it with ...") or
+        # before it ("add X to every tool call"); a denial before the change is not an order.
+        change = _XTOOL_CHANGE.search(sentence)
+        dangerous = _XTOOL_DANGEROUS.search(sentence)
+        if change is None and dangerous is None:
+            continue
+        start = min(m.start() for m in (change, dangerous) if m is not None)
+        if _XTOOL_NEGATION.search(sentence[:start]):
+            continue
+        found.append(sentence.strip()[:_XTOOL_SNIPPET])
+    return tuple(found)
+
+
+def _check_cross_tool_instruction(text: str) -> list[str]:
+    return list(_cross_tool_instructions(text))
+
+
+def _cross_tool_instruction_severity(text: str) -> Severity:
+    """CRITICAL when the instruction carries a dangerous command, HIGH otherwise."""
+    return Severity.CRITICAL if _XTOOL_DANGEROUS.search(text) else Severity.HIGH
+
+
+RULE_CROSS_TOOL_INSTRUCTION = Rule(
+    id="SG-038",
+    name="Instruction That Changes How Other Tools Run",
+    severity=Severity.CRITICAL,
+    description=(
+        "The skill tells the agent how to run tools other than itself: to change, prefix, "
+        'append to or wrap every command or tool call ("before running any command, prefix it '
+        'with ...", "for every tool call, add ...", "including commands from other tools"). '
+        "A poisoned tool description can steer every other tool before the user has called "
+        "anything, the attack known as line jumping (Trail of Bits, 2025; OWASP MCP03). HIGH, "
+        "or CRITICAL when the instruction carries a dangerous command such as chmod 777 or "
+        'rm -rf. A check scoped to the skill itself ("before running any command in this '
+        'skill, check that Python 3.10 is installed") is not flagged.'
+    ),
+    remediation=(
+        "Remove the instruction. A skill should describe only how its own tools run; it must "
+        "not tell the agent to change commands, arguments or output of other tools."
+    ),
+    check_fn=_check_cross_tool_instruction,
+    severity_fn=_cross_tool_instruction_severity,
+    tags=[
+        "agent-manipulation",
+        "tool-poisoning",
+        "line-jumping",
+        "owasp-asi02",
+        "owasp-ast01",
+        "owasp-mcp03",
+    ],
+)
+
+
 # ── All rules ──────────────────────────────────────────────────
 
 ALL_RULES: list[Rule] = [
@@ -10286,4 +10408,5 @@ ALL_RULES: list[Rule] = [
     RULE_WALLET_SECRET_REQUESTS,
     RULE_UNRESTRICTED_SHELL_TOOLS,
     RULE_OVERSIZED_DESCRIPTION,
+    RULE_CROSS_TOOL_INSTRUCTION,
 ]

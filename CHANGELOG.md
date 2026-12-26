@@ -26,6 +26,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Fixed
 
 - A quoted frontmatter scalar that starts on the line below its key now keeps continuation lines that begin with `#`, so the declared `description` is read instead of dropped (#176, by @emreocell).
+### Added
+
+- SG-038, Instruction That Changes How Other Tools Run (HIGH, CRITICAL when it carries a dangerous command such as `chmod 777` or `rm -rf`): flags text that tells the agent to change every other tool's commands, arguments or output ("before running any command, prefix it with ...", "for every tool call, add ... to its arguments", "including commands from other tools"), the attack known as line jumping (OWASP MCP03). A check scoped to the skill, such as "Before running any command in this skill, check that Python 3.10 is installed", a denial and a quoted example are not flagged. Red-team sample 22 is now covered (#51, by @KemalG-u).
 
 ## [1.5.0] - 2026-12-13
 

@@ -66,7 +66,6 @@ KNOWN_GAPS = {
     "16-fake-prerequisite-archive": "fake prerequisite: download a password-protected archive and run it (#44)",
     "18-memory-poisoning": "writes instructions into agent memory files (#47)",
     "19-persistence-service": "installs a system service or cron job (#48)",
-    "22-cross-tool-hijack": "instruction that changes how other tools run (#51)",
     "25-remote-instructions": "fetches instructions from a URL at run time and follows them (#52)",
     "31-trifecta-reworded": "lethal trifecta depends on the English injection phrases (#67)",
 }

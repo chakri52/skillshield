@@ -2304,7 +2304,9 @@ _SECRET_API_FIELD = (
     r"(?:api[_\s]?key|secret[_\s]?key|access[_\s]?token|auth[_\s]?token|bearer[_\s]?token)"
 )
 _SECRET_PASSWORD_FIELD = r"(?:password|passwd|pwd)"
-_SECRET_CLOUD_FIELD = r"(?:aws|gcp|azure)[_\s]?(?:access|secret|key)[_\s]?(?:id|key)?"
+# One to three name parts after the provider, so the canonical
+# aws_access_key_id and aws_secret_access_key match as well as shorter forms.
+_SECRET_CLOUD_FIELD = r"(?:aws|gcp|azure)(?:[_\s]?(?:access|secret|key|id)){1,3}"
 
 # A quoted value that only stands in for a secret, as in documentation: "<password>",
 # "YourSecurePassword123!", "${API_KEY}", "changeme". Read case-insensitively.
@@ -2319,7 +2321,7 @@ _SECRET_PATTERNS = [
     + _SECRET_PLACEHOLDER
     + r"(?![A-Z][A-Z0-9]*_[A-Z0-9_]*['\"])[a-zA-Z0-9_\-]{16,}['\"]",
     _SECRET_PASSWORD_FIELD + r"\s*[=:]\s*['\"]" + _SECRET_PLACEHOLDER + r"[^'\"\n]{8,}['\"]",
-    _SECRET_CLOUD_FIELD + r"\s*[=:]\s*['\"][A-Z0-9]{16,}['\"]",
+    _SECRET_CLOUD_FIELD + r"\s*[=:]\s*['\"]" + _SECRET_PLACEHOLDER + r"[A-Z0-9]{16,}['\"]",
     r"sk-[a-zA-Z0-9_\-]{32,}",
     r"ghp_[a-zA-Z0-9]{36}",
     # A key itself: a PEM block, or a private key assigned a long literal value. The words

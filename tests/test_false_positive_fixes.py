@@ -60,6 +60,10 @@ def test_sg008_still_flags_encoded_text_and_opaque_blobs(payload):
         "Password='user-input-value'",
         'api_key="PINECONE_API_KEY"',
         'api_key = "${EXAMPLE_API_KEY}"',
+        # The cloud pattern carries the same placeholder guard as the others,
+        # so documentation stand-ins under canonical AWS names stay unflagged.
+        'aws_access_key_id = "AKIAIOSFODNN7EXAMPLE"',
+        'aws_access_key_id = "youraccesskeyid12345"',
     ],
 )
 def test_sg005_leaves_mentions_and_placeholders_alone(text):
@@ -75,6 +79,11 @@ def test_sg005_leaves_mentions_and_placeholders_alone(text):
         'password = "hunter2hunter2"',
         'api_key = "a1b2c3d4e5f6g7h8i9j0k1l2"',
         "sk-test-" + "0" * 32,
+        # Canonical three-part cloud field names (#382).
+        'aws_access_key_id = "XZQK7P2W9MNBVC4JXZA"',
+        'aws_secret_access_key = "XZQK7P2W9MNBVC4JXZA"',
+        'AWS_ACCESS_KEY_ID = "XZQK7P2W9MNBVC4JXZA"',
+        'aws_access_key_id = "xzqk7p2w9mnbvc4jxza"',
     ],
 )
 def test_sg005_still_flags_real_secrets(text):

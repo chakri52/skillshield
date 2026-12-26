@@ -35,6 +35,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Added
 
 - `skillshield scan` options `--exclude PATTERN` (repeatable, matched against the path relative to the scanned folder), `--no-recursive` and `--ext EXT` (repeatable, replacing the default extension set) for folder scans (#11, by @AshayK003). A folder scan now also skips `dist` and `build` folders by default, like `.git` and `node_modules`, including in the GitHub Action and in the folders `lock` and `verify` cover.
+- SG-005's cloud credential field pattern now matches the canonical three-part names (`aws_access_key_id`, `aws_secret_access_key`, and equivalents for GCP/Azure), which previously never matched; the cloud pattern also carries the same placeholder guard as the other SG-005 patterns, so documentation stand-in values under those names stay unflagged (#382, by @AshayK003).
 
 ## [1.5.0] - 2026-12-13
 

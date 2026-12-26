@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Python 3.15 is tested in CI and listed as supported, and the Docker image now runs on Python 3.15 (#370).
+
 ### Added
 
 - The README is now available in Korean at `docs/translations/README.ko.md`, linked from the "Read this in" line under the badges (#312, by @cardtable).

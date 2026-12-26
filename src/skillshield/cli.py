@@ -177,6 +177,8 @@ def _print_result(result, verbose: bool = False, no_color: bool = False) -> None
                 f"  {color(f'[{finding.rule_id}] {finding.name}', finding.severity.value.upper())}"
             )
             print(f"  {color('Severity:', 'DIM')} {finding.severity.value.upper()}")
+            if finding.location:
+                print(f"  {color('Where:', 'DIM')} {finding.location_note}")
             print(f"  {color('Description:', 'DIM')}")
             for line in finding.rule.description.splitlines():
                 print(f"    {line.strip()}")
@@ -235,6 +237,7 @@ def _emit_batch(report, args, source: str | None = None) -> int:
                             "tags": f.rule.tags,
                             "description": f.rule.description,
                             "snippets": f.snippets[:3],
+                            **({"location": f.location} if f.location else {}),
                         }
                         for f in r.findings
                     ],
@@ -313,6 +316,7 @@ def _emit_installed(installed, args) -> int:
                             "tags": f.rule.tags,
                             "description": f.rule.description,
                             "snippets": f.snippets[:3],
+                            **({"location": f.location} if f.location else {}),
                         }
                         for f in r.findings
                     ],
@@ -362,6 +366,7 @@ def _emit_single(results, args, source: str | None = None) -> int:
                     "remediation": f.rule.remediation,
                     "snippets": f.snippets[:3],
                     "line_numbers": f.line_numbers[:5],
+                    **({"location": f.location} if f.location else {}),
                 }
                 for f in results[0].findings
             ],

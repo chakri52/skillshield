@@ -7,6 +7,18 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Fixed
 
 - Preserve corpus observations and alert-rate denominators when a finding is adjudicated valid; require content-bound independent negative labels and read adjudications from one document snapshot in the CLI and joint Python loader instead of inferring safety from the publisher (#70, by @JoanAbad82).
+### Added
+
+- The frontmatter at the top of a `SKILL.md` is read, with the standard library only. A finding of any rule inside the `name` or `description` now says so (`Where:` in the text report, `"location"` in JSON, the field name in the batch summary and the SARIF message), because agents load those fields for every installed skill into every conversation. SG-036, Unrestricted Shell in Allowed Tools (MEDIUM): `allowed-tools` lists `Bash` with no command filter (`Bash`, `Bash(*)`, `Bash(:*)`); `Bash(git status:*)` is not flagged. SG-037, Oversized Skill Description (LOW): a `description` longer than 1,024 characters, the Agent Skills specification's limit (#56, by @emreocell).
+
+### Fixed
+
+- Frontmatter flow lists now handle quotes in linear time, folded quoted scalars drop escaped line breaks and preserve blank lines and Unicode whitespace such as nonbreaking spaces, a quoted `- item` keeps the dash lines, comment-looking lines and escaped line breaks inside its quotes, and SG-037 reports the frontmatter description location (#56, by @emreocell)
+- Frontmatter block scalars now preserve trailing spaces and fold exactly as YAML does, including blank lines and more-indented lines, so SG-037 measures the declared description length at the 1,024 boundary (#56, by @emreocell)
+- Frontmatter field line spans stay in physical lines when a block scalar contains lone carriage returns, so SG-037 and SG-036 findings are no longer lost and a span no longer includes the next field (#56, by @emreocell)
+- Frontmatter reading drops only the one carriage return of a CRLF line ending, so repeated trailing carriage returns in a block scalar stay line breaks and SG-037 measures the description at the 1,024 boundary for direct text input (#56, by @emreocell)
+- Frontmatter flow lists that continue on indented or unindented lines are read instead of dropped, so SG-036 sees `allowed-tools: [Bash,\n  Read]`; an unclosed list no longer swallows the next field; a flow list may have comment lines inside, a double-quoted item may end a line with a backslash, and a quoted item keeps a continuation line that starts with # and the spaces or carriage returns at a line end; a file framed with lone carriage returns is read; and a plain description keeps repeated line breaks as YAML folds them, so SG-037 measures it at the 1,024 boundary; an unclosed quote no longer swallows a following `allowed-tools: ["Bash"]` field (#56, by @emreocell)
+- Frontmatter reading now keeps a quoted `- item` that continues on an indented line as one item, so `allowed-tools: Bash` is seen in such a list; reads a flow list that opens on the line below its key and closes unindented; no longer lets a later field's quote that only looks closed swallow the field after an unclosed list; numbers the lines of a file framed with CRs alone, so SG-036 and the name or description location point at the right line; counts a trailing no-break space as a character of a plain scalar, so SG-037 measures the description at the 1,024 boundary; and SG-036 no longer cites a line from the middle of a quoted item as the grant (#56, by @emreocell)
 
 ## [1.5.0] - 2026-12-13
 

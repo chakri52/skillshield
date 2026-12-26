@@ -142,6 +142,8 @@ def results_to_sarif(results: list[SkillScanResult]) -> dict[str, Any]:
             note = missing_source_note(scan_result)
             if note and finding.rule_id == RULE_COMPILED_PYTHON.id:
                 message_text = f"{message_text} - {note}"
+            if finding.location:
+                message_text = f"{message_text} - {finding.location_note}"
 
             locations: list[dict[str, Any]] = []
             # Emit one location per matched line number (up to 5 — matches the

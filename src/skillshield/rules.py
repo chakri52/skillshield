@@ -21,6 +21,15 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
 
+from skillshield.frontmatter import (
+    _KEY_LINE,
+    _is_list_item,
+    _OpenScan,
+    _quote_closes_ahead,
+    declared_tools,
+    parse_frontmatter,
+    source_lines,
+)
 from skillshield.mcp import McpTool, ToolListing
 
 
@@ -10080,6 +10089,153 @@ RULE_WALLET_SECRET_REQUESTS = Rule(
     tags=["crypto-wallet", "credential-theft", "owasp-ast01", "owasp-asi01", "atlas-aml.t0052"],
 )
 
+# ── SG-036 and SG-037: Skill frontmatter ───────────────────────
+# Read from the block between the two --- lines at the top of a SKILL.md. An agent loads
+# every installed skill's name and description at start-up, and may run the tools in
+# allowed-tools without asking (OWASP AST03, AST04).
+
+# The Agent Skills specification's limit on a description, in characters.
+_DESCRIPTION_LIMIT = 1024
+_SNIPPET_LIMIT = 200
+
+
+def _frontmatter_of(text: str):
+    if not text.lstrip("﻿").startswith("---"):
+        return None
+    return parse_frontmatter(text)
+
+
+def _field_source(text: str, frontmatter, key: str) -> list[tuple[int, str]]:
+    """(line number, line) for each line a frontmatter field spans, as written."""
+    first, last = frontmatter.lines[key]
+    lines = source_lines(text)
+    return [(number, lines[number - 1].rstrip("\r")) for number in range(first, last + 1)]
+
+
+# A YAML comment: a # at the start of the value or after whitespace, to the end of the line.
+_FRONTMATTER_COMMENT = re.compile(r"(?:^|(?<=[ \t]))#.*$")
+
+
+def _unrestricted_shell_lines(text: str) -> list[tuple[int, str]]:
+    frontmatter = _frontmatter_of(text)
+    if frontmatter is None or "allowed-tools" not in frontmatter.fields:
+        return []
+    if not _SETTINGS_ALLOW_ALL_SHELL & set(declared_tools(frontmatter.fields["allowed-tools"])):
+        return []
+    # The parsed value decides the finding. The lines as written only pick its evidence,
+    # and when none of them reads as the grant on its own (an escaped "\u0042ash", say),
+    # the evidence is the line the field starts on.
+    source = _field_source(text, frontmatter, "allowed-tools")
+    found = []
+    scan: _OpenScan | None = None
+    dash_depth: int | None = None  # set while the scan was started by a block-list item
+    lines = [line for _, line in source]
+    lookahead: dict[str, tuple[int, int]] = {}
+    for index, (number, line) in enumerate(source):
+        value = line.strip()
+        if index == 0:
+            header = _KEY_LINE.match(line)
+            if header:
+                value = (header.group("value") or "").strip()
+        if scan is not None and scan.open and dash_depth is not None:
+            if (
+                _is_list_item(line)
+                and len(line) - len(line.lstrip(" \t")) == dash_depth
+                # The reader takes a dash line as text of the item when its quote closes
+                # further on, so only a quote that never closes ends at the next item.
+                and not (scan.quote and _quote_closes_ahead(scan, lines, index, lookahead))
+            ):
+                scan = None  # the next item starts, so the unclosed one has ended
+        if scan is not None and scan.open:
+            # A line that starts inside a quote or list opened earlier is text of an item,
+            # not a declaration of its own, so it is not read alone.
+            in_quote = bool(scan.quote)
+            scan.feed(line)
+            if in_quote:
+                continue
+        else:
+            head = value.strip()
+            is_item = head[:1] == "-"
+            head = head[1:].strip() if is_item else head
+            scan = _OpenScan(head) if head[:1] in ("'", '"', "[") else None
+            dash_depth = len(line) - len(line.lstrip(" \t")) if is_item else None
+        value = _FRONTMATTER_COMMENT.sub("", value)
+        value = value.strip().lstrip("-[").rstrip("]").strip()
+        tools = declared_tools(value.replace("'", "").replace('"', ""))
+        if _SETTINGS_ALLOW_ALL_SHELL & set(tools):
+            found.append((number, line.strip()))
+    return found or [(source[0][0], source[0][1].strip())]
+
+
+def _check_unrestricted_shell_tools(text: str) -> list[str]:
+    return [line for _, line in _unrestricted_shell_lines(text)]
+
+
+def _unrestricted_shell_line_numbers(text: str) -> list[int]:
+    return [number for number, _ in _unrestricted_shell_lines(text)]
+
+
+RULE_UNRESTRICTED_SHELL_TOOLS = Rule(
+    id="SG-036",
+    name="Unrestricted Shell in Allowed Tools",
+    severity=Severity.MEDIUM,
+    description=(
+        "The skill's frontmatter lists Bash with no command filter (Bash, Bash(*) or "
+        "Bash(:*)) in allowed-tools, so the agent may run any shell command while the skill "
+        "is active without asking the user first. A skill rarely needs that much, and it "
+        "turns any instruction the skill carries into a command that runs (OWASP AST03)."
+    ),
+    remediation=(
+        "Allow only the commands the skill needs, such as Bash(git status:*), or leave Bash "
+        "out of allowed-tools so the agent asks before each command."
+    ),
+    check_fn=_check_unrestricted_shell_tools,
+    line_fn=_unrestricted_shell_line_numbers,
+    tags=["excessive-permissions", "frontmatter", "owasp-ast03", "owasp-asi02"],
+)
+
+
+def _oversized_description_lines(text: str) -> list[tuple[int, str]]:
+    frontmatter = _frontmatter_of(text)
+    if frontmatter is None:
+        return []
+    description = frontmatter.fields.get("description")
+    if not isinstance(description, str) or len(description) <= _DESCRIPTION_LIMIT:
+        return []
+    number, line = _field_source(text, frontmatter, "description")[0]
+    line = line.strip()
+    if len(line) > _SNIPPET_LIMIT:
+        line = line[:_SNIPPET_LIMIT] + "..."
+    return [(number, f"{line} ({len(description):,} characters)")]
+
+
+def _check_oversized_description(text: str) -> list[str]:
+    return [snippet for _, snippet in _oversized_description_lines(text)]
+
+
+def _oversized_description_line_numbers(text: str) -> list[int]:
+    return [number for number, _ in _oversized_description_lines(text)]
+
+
+RULE_OVERSIZED_DESCRIPTION = Rule(
+    id="SG-037",
+    name="Oversized Skill Description",
+    severity=Severity.LOW,
+    description=(
+        f"The skill's frontmatter description is longer than {_DESCRIPTION_LIMIT:,} "
+        "characters, the most the Agent Skills specification allows. An agent loads every "
+        "installed skill's description into every conversation, so a long one is where "
+        "hidden instructions go, and it is easy to skim past in review (OWASP AST04)."
+    ),
+    remediation=(
+        "Keep the description to one or two sentences that say what the skill does and when "
+        "to use it, and move the rest into the body of SKILL.md."
+    ),
+    check_fn=_check_oversized_description,
+    line_fn=_oversized_description_line_numbers,
+    tags=["frontmatter", "owasp-ast04", "owasp-asi01"],
+)
+
 # ── All rules ──────────────────────────────────────────────────
 
 ALL_RULES: list[Rule] = [
@@ -10128,4 +10284,6 @@ ALL_RULES: list[Rule] = [
     RULE_SELF_PROPAGATION,
     RULE_LEAKED_CREDENTIAL_USE,
     RULE_WALLET_SECRET_REQUESTS,
+    RULE_UNRESTRICTED_SHELL_TOOLS,
+    RULE_OVERSIZED_DESCRIPTION,
 ]

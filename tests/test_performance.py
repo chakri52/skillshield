@@ -4,8 +4,9 @@ import time
 
 import pytest
 
+from skillshield.frontmatter import parse_frontmatter
 from skillshield.mcp import McpTool, ToolListing
-from skillshield.rules import ALL_RULES
+from skillshield.rules import ALL_RULES, RULE_UNRESTRICTED_SHELL_TOOLS
 
 HOSTILE_INPUTS = [
     ("100k_blank_lines", "\n" * 100_000),
@@ -70,3 +71,66 @@ def test_sg002_long_run_of_trigger_words_stays_fast():
     rule.match(payload)
     elapsed = time.perf_counter() - start
     assert elapsed < BUDGET_SECONDS, elapsed
+
+
+def test_sg036_long_run_of_quotes_in_a_flow_list_stays_fast():
+    payload = "---\nallowed-tools: [" + "a'" * 40_000 + ", Bash]\n---\n"
+    start = time.perf_counter()
+    matches = RULE_UNRESTRICTED_SHELL_TOOLS.match(payload)
+    elapsed = time.perf_counter() - start
+    assert matches
+    assert elapsed < BUDGET_SECONDS, elapsed
+
+
+def test_sg036_many_unclosed_quotes_on_key_lines_stay_fast():
+    payload = (
+        "---\n" + "".join(f'k{n}: ["x\n' for n in range(20_000)) + "allowed-tools: [Bash]\n---\n"
+    )
+    start = time.perf_counter()
+    matches = RULE_UNRESTRICTED_SHELL_TOOLS.match(payload)
+    elapsed = time.perf_counter() - start
+    assert matches == ["allowed-tools: [Bash]"]
+    assert parse_frontmatter(payload).fields["allowed-tools"] == ["Bash"]
+    assert elapsed < BUDGET_SECONDS, elapsed
+
+
+def test_one_unclosed_item_quote_then_many_plain_items_stays_fast():
+    payload = "---\nallowed-tools:\n" + '- "Read\n' + "- Read\n" * 5000 + "name: x\n---\n"
+    start = time.perf_counter()
+    fields = parse_frontmatter(payload).fields
+    elapsed = time.perf_counter() - start
+    assert fields["name"] == "x"
+    assert fields["allowed-tools"] == ["Read"] * 5000
+    assert elapsed < 2, elapsed
+
+
+def test_repeated_unclosed_item_then_quoted_neighbour_stays_fast():
+    payload = "---\nallowed-tools:\n" + '- "Read\n- "Ba\\\nsh"\n' * 3000 + "name: x\n---\n"
+    start = time.perf_counter()
+    fields = parse_frontmatter(payload).fields
+    elapsed = time.perf_counter() - start
+    assert fields["name"] == "x"
+    assert fields["allowed-tools"] == ["Bash"] * 3000
+    assert elapsed < 2, elapsed
+
+
+def test_one_unclosed_item_quote_with_junk_after_a_far_closing_quote_stays_fast():
+    payload = "---\nallowed-tools:\n" + '- "Read\n' + "- Bash\n" * 5000 + 'x" junk\nname: x\n---\n'
+    start = time.perf_counter()
+    fields = parse_frontmatter(payload).fields
+    elapsed = time.perf_counter() - start
+    assert fields["name"] == "x"
+    assert elapsed < 2, elapsed
+
+
+def test_one_unclosed_item_quote_with_far_junk_closing_then_neighbour_stays_fast():
+    payload = (
+        '---\nallowed-tools:\n  - "Bash\n' + "  - Read\n" * 5000 + '  - junk"tail\n  - Grep\n---\n'
+    )
+    start = time.perf_counter()
+    tools = parse_frontmatter(payload).fields["allowed-tools"]
+    elapsed = time.perf_counter() - start
+    assert "Bash" not in tools
+    assert tools.count("Read") == 5000
+    assert "Grep" in tools
+    assert elapsed < 2, elapsed

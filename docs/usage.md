@@ -15,6 +15,7 @@ skillshield accept docs/ --reason "..."    # accept the findings in docs/ after 
 skillshield rules                          # list all rules
 skillshield lock ./skills/                 # record a hash of every file in each skill
 skillshield verify ./skills/               # report what changed since the lock
+skillshield verify ./skills/ --rescan      # report new findings in added or changed files
 skillshield lock --folder my-agent/        # lock a folder with no SKILL.md as one unit
 skillshield --version
 ```
@@ -61,6 +62,40 @@ An [Agent Plugins](https://agent-plugins.org/) plugin, a folder with a `plugin.j
 ```
 
 `skills` lists only the skills with a change. A skill found under another spelling of its locked path, through a symbolic link or in another case, is reported under the locked path. A newer SkillShield can give a skill another risk level with no file changed, because its rules changed; the text report then names both versions (`locked` is `null` in JSON if the lock does not record one), and running `skillshield lock` again after a review records the new level. The lock hashes raw bytes, so a checkout that rewrites line endings (Git's `core.autocrlf` on Windows) reports text files as changed; lock and verify on the same kind of checkout, or set line endings in `.gitattributes`.
+
+### Review new findings
+
+`skillshield lock` also saves a sorted list of finding fingerprints under each
+skill's `findings` key when there are matches. Each fingerprint covers the
+rule, path within the skill and matched text. Moving a match down a few
+lines keeps its fingerprint. An older lock without that key has an empty
+baseline. A changed file in that lock can therefore report an older finding
+as new. Unchanged files are still skipped. After review, run `skillshield lock`
+to record the fingerprints.
+
+```sh
+skillshield verify ./skills/ --rescan --fail-on medium --ignore-file .skillshield-ignore
+```
+
+`--rescan` reads regular files to compare their hashes even if size and
+modification time are unchanged. It then runs the scanner
+only on added and changed files in scope. New skills are scanned too. A
+symlink is compared by its link text. Use a full scan to recheck unchanged
+files with new rules or to check changes behind an unchanged link.
+
+Only findings absent from the lock are reported. As with `scan`, use
+`--ignore-file` to supply a trusted acceptance file explicitly. The JSON
+report contains `skillshield_version` and `new_findings`, with the skill,
+relative file, rule ID, name, severity, fingerprint, up to three matched
+snippets and up to five line numbers per finding. The lock stores only the
+fingerprints of findings. Use `skillshield accept` to create exceptions
+relative to the ignore file, which can have a different base directory
+from the skill. Verification never updates the baseline.
+
+`--fail-on` sets the minimum severity of a **new finding** that causes
+exit 1 (`high` by default, or `critical`, `medium`, `low`, `none`). File
+removals and harmless edits alone exit 0. Read errors still exit 2.
+Omit `--rescan` to keep failing on any change.
 
 `skillshield rules --format json` lists every rule's `id`, `name`, `severity`, `tags`, `description` and `remediation` as a JSON array. `--format text` preserves the default rules listing.
 
@@ -188,6 +223,7 @@ This text has prompt injection and a URL but no file system access, so SG-011 do
 | `skillshield check` | there is at least one finding | | 0 |
 | `skillshield lock` | | the path does not exist, it holds no skills, or a file or directory in a skill cannot be read or scanned | 0 |
 | `skillshield verify` | a file, a skill or a risk level changed since the lock | the lock file is missing, cannot be read, is not valid JSON or has an unsupported `lock_version`; the path does not exist or holds no skills and none are locked under it, or it is inside a locked skill; or a file or directory in a skill cannot be read or scanned | 0 |
+| `skillshield verify --rescan` | a new finding reaches `--fail-on` | the same errors as `verify`, or an invalid ignore file | 0 |
 
 With the default threshold, a directory scan with only HIGH findings exits 1, the same as a single-file scan. A file that cannot be read gets the level ERROR: on its own it exits 2, so CI does not mistake it for a clean pass. In a directory scan, unreadable files exit 2: they are counted as `Unreadable` (`errors` in JSON) and listed with their error; they do not count as flagged or towards the flag rate. A subfolder the scan cannot open is reported the same way, in directory scans and with `--installed`.
 

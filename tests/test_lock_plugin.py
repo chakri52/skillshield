@@ -66,6 +66,24 @@ def test_every_part_of_a_plugin_is_locked(tmp_path, monkeypatch):
     ]
 
 
+def test_rescan_reuses_the_manifest_read_during_discovery(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    plugin = _plugin(tmp_path / "plugins" / "demo")
+    assert _run_cli(monkeypatch, "lock", "plugins") == 0
+    opened = []
+    original = Path.open
+
+    def record(path, *args, **kwargs):
+        if plugin in path.parents:
+            opened.append(path.relative_to(plugin).as_posix())
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", record)
+    assert _run_cli(monkeypatch, "verify", "plugins", "--rescan") == 0
+    files = read_lock(tmp_path / "skillshield.lock")["skills"]["plugins/demo"]["files"]
+    assert sorted(opened) == sorted(files)
+
+
 def test_a_poisoned_hook_script_is_reported(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     plugin = _plugin(tmp_path / "summarizer")

@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 from skillshield import __version__
-from skillshield.ci import FAIL_ON, decide
+from skillshield.ci import FAIL_ON, LEVELS, decide
 from skillshield.scanner import decode_text
 
 DEFAULT_LOCK_FILE = "skillshield.lock"
@@ -724,18 +724,39 @@ def _print_verify(report: dict, lock_file: str) -> None:
         print(f"No changes since {_shown(lock_file)}")
 
 
+def _print_new_findings(findings: list[dict]) -> None:
+    if not findings:
+        print("No new findings")
+    for finding in findings:
+        path = _shown(f"{finding['skill']}/{finding['file']}")
+        if finding["line_numbers"]:
+            path += ":" + ",".join(map(str, finding["line_numbers"]))
+        print(f"{path}  [{finding['id']}] {finding['severity']}  {finding['name']}")
+
+
 def cmd_verify(args) -> int:
     from skillshield.lock import LockError, verify
 
+    ignore = _load_ignore(args)
+    if isinstance(ignore, int):
+        return ignore
     try:
-        report = verify(Path(args.target), Path(args.lock))
+        report = verify(Path(args.target), Path(args.lock), rescan=args.rescan, ignore=ignore)
     except (LockError, OSError) as exc:
         print(f"Error: {_shown(str(exc))}")
         return 2
     if args.format == "json":
         print(json.dumps(report, indent=2, sort_keys=True))
+    elif args.rescan:
+        _print_new_findings(report["new_findings"])
     else:
         _print_verify(report, args.lock)
+    if args.rescan:
+        threshold = FAIL_ON[args.fail_on or "high"]
+        if threshold is None:
+            return 0
+        failing = LEVELS[LEVELS.index(threshold) :]
+        return int(any(f["severity"].upper() in failing for f in report["new_findings"]))
     return 1 if report["changed"] else 0
 
 
@@ -798,6 +819,7 @@ Examples:
   skillshield rules
   skillshield lock ./skills/
   skillshield verify ./skills/
+  skillshield verify ./skills/ --rescan --fail-on high
   cat SKILL.md | skillshield scan -
         """,
     )
@@ -916,6 +938,21 @@ Examples:
         help="The lock file to compare with (default: skillshield.lock)",
     )
     p_verify.add_argument("--format", choices=["text", "json"], default="text")
+    p_verify.add_argument(
+        "--rescan",
+        action="store_true",
+        help="Scan added and changed files and report only new findings",
+    )
+    p_verify.add_argument(
+        "--fail-on",
+        choices=list(FAIL_ON),
+        help="With --rescan, exit 1 for new findings at this severity or above (default: high)",
+    )
+    p_verify.add_argument(
+        "--ignore-file",
+        metavar="PATH",
+        help="With --rescan, accept findings listed in this trusted file",
+    )
     p_verify.set_defaults(func=cmd_verify)
 
     # rules
@@ -925,6 +962,12 @@ Examples:
 
     args = p.parse_args()
     _escape_unencodable_output()
+    if (
+        args.command == "verify"
+        and not args.rescan
+        and (args.fail_on is not None or args.ignore_file is not None)
+    ):
+        p_verify.error("--fail-on and --ignore-file require --rescan")
     if args.command == "scan":
         if args.installed and args.target is not None:
             p_scan.error("cannot use --installed together with a target path")

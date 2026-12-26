@@ -12,6 +12,8 @@ from pathlib import Path
 
 from skillshield import __version__
 from skillshield.ci import _is_scanned, highest_level
+from skillshield.ignore import _FINGERPRINT_RE, IgnoreFile, finding_fingerprint
+from skillshield.models import SkillScanResult
 from skillshield.scanner import COMPILED_PYTHON_EXTENSIONS, SkillScanner, _dir_is_skipped
 
 LOCK_VERSION = 1
@@ -42,7 +44,7 @@ _PLUGIN_FILE = "plugin.json"
 _PLUGIN_SCHEMA_PREFIX = "https://agent-plugins.org/schemas/"
 
 
-def _is_plugin(directory: Path) -> bool:
+def _is_plugin(directory: Path, manifest_hashes: dict[Path, str] | None) -> bool:
     """Whether a directory is an Agent Plugins plugin: a plugin.json whose $schema is the spec's.
 
     A plugin carries skills, an mcp.json and client folders such as com.example.client/,
@@ -51,31 +53,36 @@ def _is_plugin(directory: Path) -> bool:
     try:
         if _PLUGIN_FILE not in os.listdir(directory):
             return False
-        data = json.loads((directory / _PLUGIN_FILE).read_bytes())
+        manifest = directory / _PLUGIN_FILE
+        raw = manifest.read_bytes()
+        if manifest_hashes is not None:
+            # Rescan can reuse this read rather than opening an unchanged manifest twice.
+            manifest_hashes[manifest] = f"sha256:{hashlib.sha256(raw).hexdigest()}"
+        data = json.loads(raw)
     except (OSError, ValueError, RecursionError):
         return False
     schema = data.get("$schema") if isinstance(data, dict) else None
     return isinstance(schema, str) and schema.startswith(_PLUGIN_SCHEMA_PREFIX)
 
 
-def _is_unit(directory: Path) -> bool:
-    return _has_skill_file(directory) or _is_plugin(directory)
+def _is_unit(directory: Path, manifest_hashes: dict[Path, str] | None) -> bool:
+    return _has_skill_file(directory) or _is_plugin(directory, manifest_hashes)
 
 
-def find_skills(target: Path) -> list[Path]:
+def find_skills(target: Path, *, manifest_hashes: dict[Path, str] | None = None) -> list[Path]:
     """Directories under target that hold a SKILL.md, or that are Agent Plugins plugins.
 
     A SKILL.md inside a skill is part of that skill, not a skill of its own, and the skills
     inside a plugin are part of the plugin. A symbolic link to a skill or plugin directory
     counts as that unit; other linked directories are not followed.
     """
-    if _is_unit(target):
+    if _is_unit(target, manifest_hashes):
         return [target]
     skills = []
     for root, dirs, files in os.walk(target, onerror=_raise):
         current = Path(root)
         if current != target and (
-            SKILL_FILE in files or (_PLUGIN_FILE in files and _is_plugin(current))
+            SKILL_FILE in files or (_PLUGIN_FILE in files and _is_plugin(current, manifest_hashes))
         ):
             skills.append(current)
             dirs.clear()
@@ -84,7 +91,7 @@ def find_skills(target: Path) -> list[Path]:
         for d in dirs:
             path = current / d
             if path.is_symlink():
-                if _is_unit(path):
+                if _is_unit(path, manifest_hashes):
                     skills.append(path)
             elif not _dir_is_skipped(path):
                 kept.append(d)
@@ -100,25 +107,23 @@ def _hash_file(path: Path) -> str:
     return f"sha256:{digest.hexdigest()}"
 
 
-def lock_skill(
+def _scan_files(
     skill: Path,
     scanner: SkillScanner,
-    exclude: tuple[int, int] | None = None,
+    exclude: tuple[int, int] | None,
     *,
-    allow_incomplete_domains: bool = False,
-) -> dict:
-    """The lock entry for one skill: a hash of each file and the skill's risk level.
+    previous: dict[str, str] | None = None,
+    manifest_hashes: dict[Path, str] | None = None,
+) -> tuple[dict[str, str], dict[str, SkillScanResult]]:
+    """Hash every file, scanning only additions and edits when given previous hashes.
 
     Files in skipped directories are left out, except compiled Python, which the
     scanner reads wherever it sits. Symbolic links are recorded by where they
     point, and linked directories are not walked. exclude is the (device, inode)
-    of the lock file, left out when it sits inside the skill. The risk level comes
-    from scanning the recorded files, and the files they link to, as scan does.
+    of the lock file, left out when it sits inside the skill.
     """
     files: dict[str, str] = {}
-    scanned = []
-    in_root: list[bool] = []
-    skill_root = skill.resolve(strict=False)
+    results = {}
     skipped = {skill: False}
     for root, dirs, names in os.walk(skill, onerror=_raise):
         current = Path(root)
@@ -140,25 +145,37 @@ def lock_skill(
             key = path.relative_to(skill).as_posix()
             if stat.S_ISLNK(info.st_mode):
                 files[key] = f"symlink:{os.readlink(path).replace(os.sep, '/')}"
-                if path.is_file() and _is_scanned(path, skill):
-                    scanned.append(path)
-                    in_root.append(_is_within(str(path.resolve(strict=False)), str(skill_root)))
             elif stat.S_ISREG(info.st_mode):
-                files[key] = _hash_file(path)
-                if _is_scanned(path, skill):
-                    scanned.append(path)
-                    in_root.append(True)
+                cached = manifest_hashes.get(path) if manifest_hashes is not None else None
+                files[key] = cached or _hash_file(path)
             else:
                 raise LockError(f"{path} is not a regular file, a directory or a symbolic link")
-    results = [scanner.scan_file(path) for path in scanned]
-    unreadable = [str(path) for path, r in zip(scanned, results) if r.risk_level == "ERROR"]
+            if previous is not None and files[key] == previous.get(key):
+                continue
+            if stat.S_ISLNK(info.st_mode) and not path.is_file():
+                continue
+            if _is_scanned(path, skill):
+                results[key] = scanner.scan_file(path)
+    unreadable = [str(skill / key) for key, r in results.items() if r.risk_level == "ERROR"]
     if unreadable:
         raise LockError(f"could not scan {', '.join(unreadable)}")
+    return files, results
+
+
+def lock_skill(
+    skill: Path,
+    scanner: SkillScanner,
+    exclude: tuple[int, int] | None = None,
+    *,
+    allow_incomplete_domains: bool = False,
+) -> dict:
+    """Record hashes, risk and finding fingerprints relative to one skill."""
     from skillshield.scanner import _LISTING_URL_DECODE_WARNING
 
+    files, results = _scan_files(skill, scanner, exclude)
     incomplete_domains = [
-        str(path)
-        for path, r in zip(scanned, results)
+        str(skill / key)
+        for key, r in results.items()
         if not r.scan_complete and _LISTING_URL_DECODE_WARNING in r.scan_warning
     ]
     if incomplete_domains and not allow_incomplete_domains:
@@ -166,13 +183,49 @@ def lock_skill(
             f"incomplete domain inventory for {', '.join(incomplete_domains)}: "
             f"{_LISTING_URL_DECODE_WARNING}"
         )
+    root = str(skill.resolve(strict=False))
     domains = sorted(
-        {domain for r, allow in zip(results, in_root) if allow for domain in r.domains}
+        {
+            domain
+            for key, result in results.items()
+            if result.domains and _is_within(str((skill / key).resolve(strict=False)), root)
+            for domain in result.domains
+        }
     )
-    entry: dict = {"files": dict(sorted(files.items())), "risk_level": highest_level(results)}
+    fingerprints = sorted(
+        {
+            finding_fingerprint(finding, key)
+            for key, result in results.items()
+            for finding in result.findings
+        }
+    )
+    entry: dict = {
+        "files": dict(sorted(files.items())),
+        "risk_level": highest_level(list(results.values())),
+    }
+    if fingerprints:
+        entry["findings"] = fingerprints
     if domains:
         entry["domains"] = domains
     return entry
+
+
+def _lock_identity(lock_file: Path) -> tuple[int, int] | None:
+    try:
+        # lstat, because os.replace replaces a link at that path, not the file it points to.
+        info = lock_file.lstat()
+        # st_ino is only unique when it is non-zero, so 0 cannot identify the file.
+        return (info.st_dev, info.st_ino) if info.st_ino else None
+    except FileNotFoundError:
+        return None
+
+
+def _skill_key(skill: Path, lock_file: Path) -> str:
+    lock_dir = Path(os.path.abspath(lock_file)).parent
+    try:
+        return Path(os.path.relpath(os.path.abspath(skill), lock_dir)).as_posix()
+    except ValueError as exc:  # Windows: the skill and the lock file are on different drives
+        raise LockError(f"{skill} and {lock_file} must be on the same drive") from exc
 
 
 def build_lock(
@@ -188,20 +241,10 @@ def build_lock(
     holds a SKILL.md, and its entry says so, so verify treats it the same way.
     """
     scanner = SkillScanner()
-    lock_dir = Path(os.path.abspath(lock_file)).parent
-    try:
-        # lstat, because os.replace replaces a link at that path, not the file it points to.
-        info = lock_file.lstat()
-        # st_ino is only unique when it is non-zero, so 0 cannot identify the file.
-        exclude = (info.st_dev, info.st_ino) if info.st_ino else None
-    except FileNotFoundError:
-        exclude = None
+    exclude = _lock_identity(lock_file)
     entries = {}
     for skill in skills:
-        try:
-            key = Path(os.path.relpath(os.path.abspath(skill), lock_dir)).as_posix()
-        except ValueError as exc:  # Windows: the skill and the lock file are on different drives
-            raise LockError(f"{skill} and {lock_file} must be on the same drive") from exc
+        key = _skill_key(skill, lock_file)
         entries[key] = lock_skill(
             skill, scanner, exclude, allow_incomplete_domains=allow_incomplete_domains
         )
@@ -222,6 +265,11 @@ def _is_skill_entry(entry: object) -> bool:
         and all(isinstance(value, str) for value in entry["files"].values())
         and not any("\0" in name for name in entry["files"])
         and isinstance(entry.get("risk_level"), str)
+        and isinstance(entry.get("findings", []), list)
+        and all(
+            isinstance(fp, str) and _FINGERPRINT_RE.fullmatch(fp)
+            for fp in entry.get("findings", [])
+        )
         # type() and not isinstance(), because JSON 1 is not a folder mark.
         and type(entry.get("folder", False)) is bool
         and (
@@ -391,7 +439,14 @@ def _lock_spelling(root: str, locked_paths: list[str]) -> str:
     matched by (device, inode) and not by realpath, because two locked skills can
     be one directory under two names, and each keeps its own name.
     """
-    if any(_is_within(path, root) or _is_within(root, path) for path in locked_paths):
+    # Keep this fast path case-sensitive. A different spelling on Windows must
+    # reach the identity lookup below, or rescan treats every file as new.
+    if any(
+        path == root
+        or path.startswith(root.rstrip(os.sep) + os.sep)
+        or root.startswith(path.rstrip(os.sep) + os.sep)
+        for path in locked_paths
+    ):
         return root
     spellings: dict[tuple[int, int], str] = {}
     for path in sorted(locked_paths):
@@ -410,8 +465,56 @@ def _lock_spelling(root: str, locked_paths: list[str]) -> str:
     return root
 
 
-def verify(target: Path, lock_file: Path) -> dict:
-    """Lock the skills under target again and compare them with lock_file.
+def _new_findings(
+    skills: list[Path],
+    lock_file: Path,
+    locked: dict,
+    ignore: IgnoreFile | None,
+    manifest_hashes: dict[Path, str],
+) -> list[dict]:
+    """Compare fingerprints within each skill, using the ignore file's own base for acceptance."""
+    scanner = SkillScanner()
+    exclude = _lock_identity(lock_file)
+    findings = []
+    for skill in skills:
+        key = _skill_key(skill, lock_file)
+        previous = locked.get(key, {})
+        known = set(previous.get("findings", []))
+        _, results = _scan_files(
+            skill,
+            scanner,
+            exclude,
+            previous=previous.get("files", {}),
+            manifest_hashes=manifest_hashes,
+        )
+        for path, result in sorted(results.items()):
+            if ignore is not None:
+                try:
+                    ignore.apply(result, skill / path)
+                except ValueError as exc:  # Windows: no relative path across drives.
+                    raise LockError(f"cannot apply {ignore.path} to {skill / path}: {exc}") from exc
+            for finding in result.findings:
+                fingerprint = finding_fingerprint(finding, path)
+                if fingerprint not in known:
+                    findings.append(
+                        {
+                            "skill": key,
+                            "file": path,
+                            "id": finding.rule_id,
+                            "name": finding.name,
+                            "severity": finding.severity.value,
+                            "fingerprint": fingerprint,
+                            "snippets": finding.snippets[:3],
+                            "line_numbers": finding.line_numbers[:5],
+                        }
+                    )
+    return findings
+
+
+def verify(
+    target: Path, lock_file: Path, *, rescan: bool = False, ignore: IgnoreFile | None = None
+) -> dict:
+    """Compare the skills with lock_file, or return just new findings in rescan mode.
 
     Only locked skills under target are compared, so verifying one skill of a
     locked folder does not report the others as missing.
@@ -430,7 +533,10 @@ def verify(target: Path, lock_file: Path) -> dict:
     in_target = {
         key: entry for key, entry in locked["skills"].items() if _is_within(paths[key], root)
     }
-    skills = find_skills(Path(root)) if os.path.isdir(root) else []
+    manifest_hashes: dict[Path, str] = {}
+    skills = []
+    if os.path.isdir(root):
+        skills = find_skills(Path(root), manifest_hashes=manifest_hashes if rescan else None)
     # A folder locked with --folder is one unit: it is hashed again as a whole, and
     # a SKILL.md inside it is part of it, not a new skill.
     folders = [
@@ -444,8 +550,13 @@ def verify(target: Path, lock_file: Path) -> dict:
         if not target.exists():
             raise LockError(f"{target} not found")
         raise LockError(f"no skills found in {target}, and {lock_file} has none under it")
-    current = build_lock(skills, lock_file, frozenset(folders), allow_incomplete_domains=True)
-    report = compare_locks({"skills": in_target}, current)
+    if rescan:
+        report = {
+            "new_findings": _new_findings(skills, lock_file, in_target, ignore, manifest_hashes)
+        }
+    else:
+        current = build_lock(skills, lock_file, frozenset(folders), allow_incomplete_domains=True)
+        report = compare_locks({"skills": in_target}, current)
     report["skillshield_version"] = {
         "current": __version__,
         "locked": locked.get("skillshield_version"),

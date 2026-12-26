@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- `verify --rescan` checks added and changed files for findings absent from the lock. Use `--fail-on` for a severity threshold and `--ignore-file` for reviewed exceptions (#177, by @xhml-tangf).
+
 ## [1.5.0] - 2026-12-13
 
 ### Upgrade notes
